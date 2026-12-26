@@ -1,0 +1,8 @@
+[submodule "kernel"]
+	path = kernel
+	url = https://github.com/David-lu-cy/k40s-mainline-linux.git
+	branch = kernel/v7.4-stable-patches
+[submodule "dashboard"]
+	path = dashboard
+	url = https://github.com/David-lu-cy/k40s-dashboard.git
+	branch = main
