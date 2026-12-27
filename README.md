@@ -4,14 +4,15 @@
 
 ---
 
-## 一、子项目架构（Git Submodules）
+## 一、子项目架构
 
-本总仓库通过 `Git Submodule` 聚合以下两个解耦的公开子项目：
+本总仓库聚合以下三个解耦的子项目（`kernel/` 与 `dashboard/` 为 `Git Submodule`，`docker/` 为内置定制优化子项目）：
 
-| 子目录 | 对应子仓库 | 职责说明 |
+| 子目录 | 仓库归属 | 职责说明 |
 | :--- | :--- | :--- |
-| [`kernel/`](./kernel) | [`David-lu-cy/k40s-mainline-linux`](https://github.com/David-lu-cy/k40s-mainline-linux) | 主线 Linux 7.4 内核补丁组（面板、触控、充电、SDX55M 5G SA + IMS 短信、音频、BORE）、12 GB EDK2 UEFI 启动链、USB NCM/OTG 双设备树与 Debian 13 `userdata` 根文件系统镜像构建管线 |
+| [`kernel/`](./kernel) | [`David-lu-cy/k40s-mainline-linux`](https://github.com/David-lu-cy/k40s-mainline-linux) | 主线 Linux 7.4 内核补丁组（面板、触控、充电、SDX55M 5G SA + IMS 短信、音频、BORE、完整 Docker/Netfilter 模块）、12 GB EDK2 UEFI 启动链、USB NCM/OTG 双设备树、无头 Wayland 远程桌面（`labwc` + `wayvnc`）与 Debian 13 `userdata` 根文件系统镜像构建管线 |
 | [`dashboard/`](./dashboard) | [`David-lu-cy/k40s-dashboard`](https://github.com/David-lu-cy/k40s-dashboard) | 专为 K40S `20:9` 横屏定制的 AMOLED 动态月轨时钟与系统监控前端（含 2.76mm 居中挖孔避让走廊、像素微移防烧屏，以及宿主机侧「默认程序化星空 / 自定义私有壁纸」构建器） |
+| [`docker/`](./docker) | 本总仓库内置子项目 | 专为 K40S 定制的官方 Docker CE（Engine + Buildx + Compose v2）套件：含 UFS 3.1 压缩环形日志防写放大、八核 `pigz` 解压加速、5G `MTU 1400` 避让与 `-p` 端口防公网裸奔策略，以及零提权事件驱动 `:8090` 容器快照导出器 |
 
 ---
 
@@ -64,11 +65,27 @@ python3 dashboard/scripts/build_dashboard.py \
   --inject-overlay kernel/overlay
 ```
 
-> 注入完成后，继续按 [`kernel/README.md`](./kernel/README.md) 执行本地或云端镜像构建与 Fastboot 刷入流程即可。
+> 注入完成后，还可按需注入 Docker CE 优化配置，随后继续按 [`kernel/README.md`](./kernel/README.md) 执行本地或云端镜像构建与 Fastboot 刷入流程即可。
 
 ---
 
-## 四、文档导航
+## 四、注入 K40S Docker CE 定制优化套件（可选定制源 / 已刷机在线安装）
+
+```bash
+# 1. 构建期注入标准官方源配置（默认校验官方 GPG 指纹 9DC8...CD88）
+python3 docker/scripts/inject_docker.py --inject-overlay kernel/overlay
+
+# 2.（可选）国内构建环境指定清华 TUNA APT 源并预设私有镜像加速地址
+python3 docker/scripts/inject_docker.py \
+  --inject-overlay kernel/overlay \
+  --apt-mirror tuna \
+  --registry-mirror https://your-private-mirror.example.com
+```
+
+---
+
+## 五、文档导航
 
 - **内核编译、本机签名固件打包、刷机与救砖指南** ➔ 详见 [`kernel/README.md`](./kernel/README.md)
 - **动态时钟与 OLED 仪表盘预览、挖孔避让及数据接口契约** ➔ 详见 [`dashboard/README.md`](./dashboard/README.md)
+- **Docker CE 预装、K40S 闪存/5G/防裸奔调优及已刷机在线安装** ➔ 详见 [`docker/README.md`](./docker/README.md)
