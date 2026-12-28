@@ -34,7 +34,7 @@ def inject_overlay(
     data_root: str = "",
 ) -> list[Path]:
     apt_mirror = validate_mirror(apt_mirror)
-    reg_list = [u.strip() for u in (registry_mirrors or []) if u.strip()]
+    reg_list = list(dict.fromkeys(u.strip() for u in (registry_mirrors or []) if u.strip()))
     for u in reg_list:
         if not u.startswith("https://"):
             raise ValueError(f"Registry mirror must use https:// (got '{u}')")
