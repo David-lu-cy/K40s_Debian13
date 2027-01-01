@@ -2,9 +2,9 @@
 
 将 **Redmi K40S / POCO F4（`munch`，骁龙 870）** 改造为独占整机运行的 **Linux 7.4 + Debian 13 `trixie` arm64** 便携服务器、5G 网关、Docker 主机和 AMOLED 监控副屏。
 
-本仓库是聚合入口：[`kernel/`](./kernel) 与 [`dashboard/`](./dashboard) 为 Git Submodule，[`docker/`](./docker) 与 [`remote-desktop/`](./remote-desktop) 为内置子项目。实现细节以子模块当前提交为准；GitHub 上其他分支不能替代本工作树的源码。
+本仓库是聚合入口：[`kernel/`](./kernel) 与 [`dashboard/`](./dashboard) 为 Git Submodule，[`docker/`](./docker)、[`remote-desktop/`](./remote-desktop)、[`usb-network/`](./usb-network) 与 [`ops/`](./ops) 为内置子项目。实现细节以子模块当前提交为准；GitHub 上其他分支不能替代本工作树的源码。
 
-本版文档同时融合 `remote-desktop` 第四条并行工作树及 `kernel-p0` 的最新运行时实现。内核审计与真机部署对应 [`b393de8`](https://github.com/David-lu-cy/k40s-mainline-linux/commit/b393de8cc9c004ee9f03107b9d804e9c4f471f68) 和 [Actions Run 52156854520](https://github.com/David-lu-cy/k40s-mainline-linux/actions/runs/52156854520)；聚合仓库的 Submodule gitlink 是否已指向该提交，应以 `git submodule status` 单独核对。
+本版文档融合六大主线（`kernel`、`dashboard`、`docker`、`remote-desktop`、`usb-network` 及 `ops/` 运维套件）的最新运行时实现。内核审计基线对应 [`b393de8`](https://github.com/David-lu-cy/k40s-mainline-linux/commit/b393de8cc9c004ee9f03107b9d804e9c4f471f68) 和 [Actions Run 52156854520](https://github.com/David-lu-cy/k40s-mainline-linux/actions/runs/52156854520)，SMB5 硬件停充旁路升级对应补丁 `0177`（Actions Run `52238954575`）；聚合仓库的 Submodule gitlink 以 `git submodule status` 核对为准。
 
 ## 系统分层
 
@@ -32,10 +32,12 @@ flowchart TB
 
 | 路径 | 归属 | 内容 |
 | --- | --- | --- |
-| [`kernel/`](./kernel) | [`David-lu-cy/k40s-mainline-linux`](https://github.com/David-lu-cy/k40s-mainline-linux) | 176 个补丁中的 device/cachy/mglru 补丁集、EDK2/GRUB 启动链、Debian rootfs、5G/IMS、USB NCM、Wayland 与内核构建管线 |
-| [`dashboard/`](./dashboard) | [`David-lu-cy/k40s-dashboard`](https://github.com/David-lu-cy/k40s-dashboard) | 20:9 横屏仪表盘、月轨时钟、桌面伴侣 Hub（名片/日历/LRC 歌词）、毛玻璃控制中心与宿主机壁纸打包器 |
+| [`kernel/`](./kernel) | [`David-lu-cy/k40s-mainline-linux`](https://github.com/David-lu-cy/k40s-mainline-linux) | 176 个补丁集、EDK2/GRUB 启动链、Debian rootfs、5G/IMS、Chromium Kiosk 防频闪启动器、Google Tasks 零依赖引擎与硬件控制助手 |
+| [`dashboard/`](./dashboard) | [`David-lu-cy/k40s-dashboard`](https://github.com/David-lu-cy/k40s-dashboard) | 20:9 防频闪合成隔离仪表盘（锁定 `873x393`）、月轨时钟、桌面伴侣 Hub、Google Tasks 双向任务面板、USB 5G 共享磁贴与壁纸打包器 |
 | [`docker/`](./docker) | 本总仓库 | Docker CE 安装与 overlay 注入、UFS 日志调优、非特权容器快照导出器 |
-| [`remote-desktop/`](./remote-desktop) | 本总仓库 | labwc、wayvnc、waybar、桌面控制 CLI 与无头桌面配置及注入器 |
+| [`remote-desktop/`](./remote-desktop) | 本总仓库 | 中文 Wayland 无头工作站（labwc、wayvnc、waybar、`munch-browser`、PCManFM、Mousepad、Foot、Fuzzel、btop、`zh_CN.UTF-8`）及注入器 |
+| [`usb-network/`](./usb-network) | 本总仓库 | USB 3.1 NCM 固定派生 MAC、`WINNCM` 描述符、大核 RPS/XPS 调优、0.4s 链路自愈、免抢网关 DHCP 与独立 USB 5G 共享 NAT 表 |
+| [`ops/`](./ops) | 本总仓库 | 宿主机一键热部署/体检/固件备份 `munch_deploy.py`、设备端 `munch-health-doctor` 巡检自愈、Tailscale 5G 组网与宿舍轻量容器模板 |
 | [`docs/`](./docs) | 本总仓库 | 全栈架构、补丁索引、运维、救砖与真机验收报告 |
 | [`tests/`](./tests) | 本总仓库 | 跨子项目文档、配置、注入与安全边界测试 |
 
@@ -74,12 +76,12 @@ flowchart TB
 
 | 工作树 | 修改范围 | 集成前检查 |
 | --- | --- | --- |
-| `main` | 总 README、`docs/`、跨项目测试 | 链接、补丁索引、全部测试 |
-| `kernel` | 内核补丁、启动链、rootfs、运行时服务 | Kernel 测试、Shell 语法、构建 |
-| `dashboard` | 前端素材、页面与构建器 | Dashboard 自检与视觉预览 |
+| `main` | 总 README、`docs/`、跨项目测试与 `ops/` 聚合 | 链接、补丁索引、全仓测试 |
+| `kernel` | 内核补丁、启动链、rootfs、Kiosk/Tasks/控制后端与统一 overlay | Kernel 单测、Shell 语法、自测 |
+| `dashboard` | 前端防频闪、Google Tasks 面板、控制中心与构建器 | Dashboard 单测、构建自检与 `873x393` 布局 |
 | `docker` | Docker 注入、安装与快照 | Docker 测试与注入幂等性 |
-| `remote-desktop` | labwc、wayvnc、waybar 与桌面 CLI | 注入幂等性、CLI 自测、VNC 认证与分辨率 |
-| `kernel-p0` | 充电旁路、短信 Webhook 与跨主线集成修复 | 运行时自测、全栈只读巡检 |
+| `remote-desktop` | 中文 Wayland 工作站、labwc/wayvnc/waybar、`munch-browser` 与桌面 CLI | 注入幂等性、CLI 自测、VNC 认证与分辨率 |
+| `usb-network` | USB NCM 固定 MAC、`WINNCM`、0.4s 守护、免抢网关 DHCP 与 5G 共享 NAT | 注入幂等性、控制器/守护自测与 34 项单测 |
 
 ```bash
 git clone --recurse-submodules https://github.com/David-lu-cy/K40s_Debian13.git
@@ -103,11 +105,14 @@ python3 dashboard/scripts/build_dashboard.py \
   --mode default \
   --inject-overlay kernel/overlay
 
-# 2. Docker CE 官方源；可换成 tuna/aliyun/ustc 或 HTTPS 地址。
+# 2. 注入 Docker CE、中文 Wayland 桌面、USB NCM 网络与运维自愈套件。
 python3 docker/scripts/inject_docker.py \
   --inject-overlay kernel/overlay \
   --apt-mirror tuna \
   --registry-mirror https://your-private-mirror.example.com
+python3 remote-desktop/scripts/inject_remote_desktop.py --inject-overlay kernel/overlay
+python3 usb-network/scripts/inject_usb_network.py --inject-overlay kernel/overlay
+python3 ops/scripts/inject_ops.py --inject-overlay kernel/overlay
 
 # 3. 按内核手册执行完整构建。
 cd kernel
@@ -136,10 +141,11 @@ bash scripts/build_rootfs.sh \
 
 完整刷写流程见[运维与救砖手册](./docs/OPERATIONS_AND_TROUBLESHOOTING.md)。原则是先准备 UEFI、EFI 系统分区和 rootfs，再逐项核对目标；首次启动优先使用 USB NCM，不依赖 Wi-Fi 或公网。
 
-- USB 网络：手机 `172.16.42.1/24`，DHCP 客户端地址 `172.16.42.10–172.16.42.50`。
+- USB 网络：手机固定 `172.16.42.1/24`（`WINNCM` 描述符 + 派生固定 MAC），DHCP 客户端地址 `172.16.42.10–172.16.42.50`；默认 `routerless` 免抢电脑网关，可经控制台或 `sudo munch-usb-ctl tethering on` 按需开启 USB 5G 共享 NAT。
+- 在线热部署与巡检：宿主机可执行 `python ops/scripts/munch_deploy.py status --json` 或 `deploy-all` 原子同步全部 overlay 并保留既有 VNC/Dashboard/OAuth 凭据；设备端 `munch-health-doctor` 提供 6 维体检与有限自愈。
 - SSH：USB 接入后连接 `ssh linux@172.16.42.1`；首次登录立即完成密钥硬化。
-- Dashboard：`http://172.16.42.1:8090`；写操作要求 Bearer token 或可信本机 Kiosk。
-- Wayland VNC：`5900`，默认启用密码与 TLS/RSA 认证，推荐通过 SSH 隧道或 Tailscale/WireGuard 安全访问；使用 `munch-desktop-ctl status` 查看 labwc、wayvnc、waybar 与实际显示模式。
+- Dashboard：`http://172.16.42.1:8090`；支持 Google Tasks 双向同步（`/api/tasks` 及宿主机 `kernel/scripts/sync_google_tasks.py`），写操作要求 Bearer token 或可信本机 Kiosk。
+- Wayland VNC：`5900`，中文工作站内置 Chromium（`munch-browser`）、PCManFM、Mousepad、Foot、Fuzzel、btop 与双向剪贴板；默认启用密码与 TLS/RSA 认证，使用 `munch-desktop-ctl status` 查看会话与显示模式。
 - 内核文件级热更新：保留现有 `/boot` 文件系统，将同一构建的 Image、双 DTB、initramfs 写入 `/boot/boot/`，并先把匹配模块解压到 `/usr/lib/modules/` 后运行 `depmod`；此路径不清空 `/boot/autoinst/`。
 - Fastboot 整刷 `super`：会重建 EFI FAT32 并清空预先放入旧 `/boot/autoinst/` 的模块包，必须确保新镜像自带匹配归档，或 rootfs 已注入同一构建的模块。两条路径的完整步骤见运维手册。
 - 短信与电源：远端浏览器需凭 Bearer token 解锁短信抽屉，公开 `/api/stats` 的 `sms` 始终为空；`munch-charge-guard` 状态见 `/run/munch-power/charge_guard.json`，不要把“60% 电量”直接等同于正在旁路。
@@ -154,13 +160,18 @@ bash scripts/build_rootfs.sh \
 - [仪表盘预览与 API 契约](./dashboard/README.md)
 - [Docker CE 安装与调优](./docker/README.md)
 - [无头 Wayland 远程桌面套件](./remote-desktop/README.md)
+- [USB NCM 高速网卡与 5G 随身共享套件](./usb-network/README.md)
+- [宿主机热部署、健康巡检与 Tailscale 运维套件](./ops/README.md)
 
 ## 验证
 
 ```bash
 python -m unittest discover -s tests -v
+python -m unittest discover -s dashboard/tests -v
 python -m unittest discover -s docker/tests -v
 python -m unittest discover -s remote-desktop/tests -v
+python -m unittest discover -s usb-network/tests -v
+python -m unittest discover -s ops/tests -v
 python -m unittest discover -s kernel/tests -v
 python kernel/overlay/usr/local/bin/munch-dashboard.py --self-test
 python kernel/overlay/usr/local/sbin/munch-control-helper.py --self-test
@@ -169,8 +180,16 @@ python kernel/overlay/usr/local/sbin/munch-modem-daemon.py --self-test
 python kernel/overlay/usr/local/sbin/tqftpserv-v3 --self-test
 python kernel/overlay/usr/local/sbin/munch-docker-stats.py --self-test
 python kernel/scripts/push_host_companion.py --self-test
+python kernel/scripts/sync_google_tasks.py --self-test
+python dashboard/scripts/build_dashboard.py --self-test
 python docker/scripts/inject_docker.py --self-test
 python remote-desktop/scripts/inject_remote_desktop.py --self-test
+python usb-network/scripts/inject_usb_network.py --self-test
+python usb-network/overlay/usr/local/bin/munch-usb-ctl --self-test
+python usb-network/overlay/usr/local/sbin/munch-usb-daemon.py --self-test
+python ops/scripts/inject_ops.py --self-test
+python ops/scripts/munch_deploy.py --self-test
+python ops/overlay/usr/local/bin/munch-health-doctor --self-test
 ```
 
 这些检查覆盖文本格式、Python 语法、协议边界和配置一致性；真实启动、Modem 注册、屏幕显示及刷写仍需在隔离测试设备上验证。

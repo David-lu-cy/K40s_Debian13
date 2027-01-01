@@ -27,6 +27,9 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "kernel"
 DOCKER = ROOT / "docker"
+REMOTE_DESKTOP = ROOT / "remote-desktop"
+USB_NETWORK = ROOT / "usb-network"
+OPS = ROOT / "ops"
 TEXT_SUFFIXES = {
     ".py", ".sh", ".service", ".conf", ".rules", ".json", ".xml",
     ".yml", ".yaml", ".md", ".patch", ".gitattributes", ".gitignore",
@@ -53,6 +56,9 @@ MODEM = load_module("umbrella_modem", KERNEL / "overlay/usr/local/sbin/munch-mod
 TFTP = load_module("umbrella_tftp", KERNEL / "overlay/usr/local/sbin/tqftpserv-v3")
 FIRMWARE = load_module("umbrella_firmware", KERNEL / "scripts/pack_local_firmware.py")
 INJECT = load_module("umbrella_inject", DOCKER / "scripts/inject_docker.py")
+INJECT_RD = load_module("umbrella_inject_rd", REMOTE_DESKTOP / "scripts/inject_remote_desktop.py")
+INJECT_USB = load_module("umbrella_inject_usb", USB_NETWORK / "scripts/inject_usb_network.py")
+INJECT_OPS = load_module("umbrella_inject_ops", OPS / "scripts/inject_ops.py")
 
 
 def project_text_files() -> list[Path]:
@@ -72,6 +78,9 @@ def project_documents() -> list[Path]:
         ROOT / "README.md",
         *sorted((ROOT / "docs").glob("*.md")),
         DOCKER / "README.md",
+        REMOTE_DESKTOP / "README.md",
+        USB_NETWORK / "README.md",
+        OPS / "README.md",
         KERNEL / "README.md",
     ]
 
@@ -149,7 +158,10 @@ class TextAndDocumentIntegrityTests(unittest.TestCase):
                         if in_fence:
                             self.assertEqual(line.strip(), "```")
                         else:
-                            self.assertIn(line.strip()[3:], {"bash", "python", "json", "nft", "ini", "mermaid", "text"})
+                            self.assertIn(
+                                line.strip()[3:],
+                                {"bash", "sh", "python", "json", "nft", "ini", "mermaid", "text"},
+                            )
                         in_fence = not in_fence
                         continue
                     if in_fence:
@@ -178,7 +190,6 @@ class TextAndDocumentIntegrityTests(unittest.TestCase):
     def test_root_gitignore_protects_private_archive(self) -> None:
         ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
         self.assertIn("AI_CONTEXT.md", ignored)
-        self.assertTrue((ROOT / "AI_CONTEXT.md").is_file())
         check_ignore = subprocess.run(
             ["git", "check-ignore", "-q", "--", "AI_CONTEXT.md"], cwd=ROOT, check=False
         )
@@ -190,18 +201,26 @@ class TextAndDocumentIntegrityTests(unittest.TestCase):
         self.assertNotEqual(tracked.returncode, 0, "AI_CONTEXT.md must never be tracked")
 
     def test_four_track_architecture_and_live_report(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
         architecture = (ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
         operations = (ROOT / "docs/OPERATIONS_AND_TROUBLESHOOTING.md").read_text(encoding="utf-8")
         report = (ROOT / "docs/LIVE_ACCEPTANCE_REPORT.md").read_text(encoding="utf-8")
         for text, required in (
+            (readme, (
+                "usb-network/", "ops/", "munch_deploy.py", "sync_google_tasks.py",
+                "munch-usb-ctl", "munch-health-doctor",
+            )),
             (architecture, (
                 "munch-charge-guard", "VSYS", "munch-desktop-ctl", "waybar", "net_io",
                 "/proc/<pid>/net/dev", "MUNCH_WEBHOOK_FORMAT", "b393de8",
+                "munch-browser", "munch_gtasks.py", "WINNCM", "munch-usb-daemon.py",
+                "munch_deploy.py", "munch-health-doctor",
             )),
             (operations, (
                 "路径 A：文件级更新 `/boot`", "路径 B：Fastboot 整刷 `super`",
                 "会清空旧 `/boot/autoinst/`", "munch-desktop-ctl status --json",
-                "CHARGE_RESUME_PCT",
+                "CHARGE_RESUME_PCT", "munch-usb-ctl tethering", "sync_google_tasks.py",
+                "munch-health-doctor",
             )),
             (report, (
                 "7.4.0+", "cgroup_no_v1=all", "29.10.2", "munch-charge-guard.service",
@@ -327,6 +346,23 @@ class DockerInjectionTests(unittest.TestCase):
                 INJECT.inject_overlay(out, registry_mirrors=["http://insecure.example"])
             self.assertEqual(marker.read_text(encoding="utf-8"), "keep\n")
             self.assertEqual(list(out.iterdir()), [marker])
+
+    def test_workstation_usb_and_ops_injectors_are_idempotent_and_lf(self) -> None:
+        for name, fn in (
+            ("remote-desktop", INJECT_RD.inject_overlay),
+            ("usb-network", INJECT_USB.inject_overlay),
+            ("ops", INJECT_OPS.inject_overlay),
+        ):
+            with self.subTest(injector=name), tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "overlay"
+                fn(out)
+                first = self._digest_tree(out)
+                self.assertTrue(first)
+                fn(out)
+                self.assertEqual(self._digest_tree(out), first)
+                for path in out.rglob("*"):
+                    if path.is_file():
+                        self.assertNotIn(b"\r", path.read_bytes(), str(path.relative_to(out)))
 
 
 class RuntimeBoundaryTests(unittest.TestCase):

@@ -141,7 +141,7 @@ TC 命令重启或接口重建后需重新应用。不要把蜂窝峰值当持�
 
 ### 4.1 物理屏 Kiosk
 
-`munch-kiosk-launch.sh` 在 seatd/cage 中运行 cog，默认 60 Hz 并旋转 90°；支持切到 270°。没有 Adreno render node 时回退 pixman 软件渲染。Dashboard 采样与网页服务独立于 Kiosk，所以熄屏不停止 5G、Docker 或 HTTP 数据缓存。
+`munch-kiosk-launch.sh` 在 `seatd`/`cage` 中优先以原生 Wayland 模式运行 `chromium`（自动检测 `/dev/dri/renderD128` 启用 Adreno 650 GPU 硬件加速，缺失时回退 `--disable-gpu` 或 `cog`），默认锁定 60 Hz 并旋转 90°；支持切到 270°。脚本对 DPMS 亮灭与旋转切换施加 2 秒防抖窗口，后端 `ScreenGuard` 在息屏后 1.5 秒内屏蔽假触控唤醒，配合前端合成层隔离与整数像素微移消除 AMOLED 频闪。Dashboard 采样与网页服务独立于 Kiosk，所以熄屏不停止 5G、Docker 或 HTTP 数据缓存。
 
 ```bash
 systemctl status munch-dashboard munch-kiosk seatd
@@ -154,13 +154,14 @@ DPMS 由 `/run/munch-dashboard/state` 驱动，优先 `wlopm`，再回退 `wlr-r
 
 ### 4.2 labwc + wayvnc + waybar 无头桌面
 
-`munch-desktop.service` 以 `linux` 用户运行 labwc，使用 `WLR_BACKENDS=headless` 和 pixman，默认 1920x1080@60Hz。`/run/munch-desktop` 独立于物理 Kiosk，labwc、wayvnc 与 waybar 同属一个服务控制组。Waybar 顶栏显示 CPU、内存、温度、5G/USB 地址、电池和旁路状态；右键菜单可启动 foot、fuzzel、btop、本机 Dashboard 或切换分辨率。
+`munch-desktop.service` 以 `linux` 用户运行 labwc，使用 `WLR_BACKENDS=headless` 和 pixman，默认 1920x1080@60Hz 并优先启用 `zh_CN.UTF-8` 中文环境。`/run/munch-desktop` 独立于物理 Kiosk，labwc、wayvnc 与 waybar 同属一个服务控制组。Waybar 顶栏提供快捷启动坞及 CPU、内存、温度、5G/USB 地址、电池和旁路状态；桌面菜单与快捷键可一键启动 `munch-browser`（Chromium 中文包装器）、PCManFM、Mousepad、Foot、Fuzzel、btop、本机 Dashboard 或热切换四档分辨率。
 
 日常管理和连接：
 
 ```bash
 munch-desktop-ctl status
 munch-desktop-ctl status --json
+munch-desktop-ctl apps --json
 munch-desktop-ctl mode
 munch-desktop-ctl mode 1600x900@60Hz
 sudo munch-desktop-ctl password rotate
@@ -191,6 +192,20 @@ journalctl -u munch-charge-guard -b
 ```
 
 `/etc/default/munch-charge-guard` 可设置 `CHARGE_STOP_PCT`、`CHARGE_RESUME_PCT`、`CHARGE_MAX_TEMP_C`、`CHARGE_POLL_SEC`。必须满足 `0 <= 复充 < 停充 <= 100`，轮询秒数为正。`mode=bypass` 与 `bypass_active=true` 要求停充且输入在线；未插充电器时显示 `discharging` 属于正常。排障时先确认 sysfs 节点和快照 `updated_ts` 在更新，不要用挂起 USB 输入或拔电池的方式验证。
+
+### 4.4 USB NCM 高速链路与 5G 随身共享运维
+
+`munch-usb-gadget.sh` 派生固定单播 MAC 并启用 `WINNCM` 描述符，已绑定 UDC 时默认拒绝在线重绑以保护 SSH 会话；`munch-usb-daemon.py`（`munch-usb-dhcp.service`）以 0.4 秒周期守护 `172.16.42.1/24` 与 DHCP。默认 `routerless` 模式不下发默认网关，电脑保持原有 Wi-Fi 出口；需要通过手机 5G/Wi-Fi 上网时可切换 `tethering` 模式：
+
+```bash
+sudo munch-usb-ctl status --json
+sudo munch-usb-ctl diag --json
+sudo munch-usb-ctl tune
+sudo munch-usb-ctl tethering on
+sudo munch-usb-ctl tethering off
+```
+
+也可通过 Dashboard 控制中心“USB 5G 共享”磁贴切换。Windows 宿主机可在仓库根目录运行 `.\usb-network\scripts\windows_host_setup.ps1 -CheckOnly`（或管理员 `-Apply`）自动配置 `172.16.42.1` 免代理绕过与接口跃点数；模式切换后客户端可通过 `ipconfig /renew` 立即获取新网关选项。
 
 ## 5. UFS 3.1、ZRAM 与写放大控制
 
@@ -256,10 +271,14 @@ Dashboard 对 POST 要求 `application/json`，限制请求体大小并拒绝非
 
 ```bash
 curl -i http://172.16.42.1:8090/api/stats
+curl -s http://172.16.42.1:8090/api/tasks
 sudo cat /etc/munch-dashboard/token
 cat /run/munch-docker/containers.json
 systemctl status munch-docker-stats
+sudo munch-health-doctor check --json
 ```
+
+Google Tasks 面板与月历联动由 `/api/tasks` 提供，离线乐观变更与 OAuth 令牌脱敏保存在 `/var/lib/munch-dashboard/gtasks_*.json`（权限 `0600`，`GET /api/tasks` 永远不回显 `client_secret`、`refresh_token` 或 `access_token`）；若设备无直连 Google 出口，可在宿主机运行 `python kernel/scripts/sync_google_tasks.py --host 172.16.42.1` 完成代理同步。日常全栈热更新与远程体检推荐在宿主机使用 `python ops/scripts/munch_deploy.py status --json` 或 `deploy-all`，设备端可通过 `sudo munch-health-doctor scene dorm` 一键恢复 60% 桌面停充与免抢网关直连模式，或运行 `sudo munch-install-tailscale.sh --dry-run` 校验 5G 异地组网前置条件。
 
 Docker 快照为空不一定是 Docker 停止：检查 socket 是否存在、daemon 是否运行、cgroup 路径和导出器日志。导出器会重连事件流；如果网页拿到半份 JSON，检查是否绕过原子快照直接写目标文件。不要把 `munch-dash` 加入 `docker` 组作为修复手段。
 

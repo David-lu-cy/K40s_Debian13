@@ -25,6 +25,9 @@ flowchart LR
         FW["本机 firmware 备份<br/>pack_local_firmware.py"] --> OVERLAY["rootfs overlay"]
         DASH["Dashboard 构建器"] --> OVERLAY
         DOCKER["Docker 注入器"] --> OVERLAY
+        RD["Remote Desktop 注入器"] --> OVERLAY
+        USB["USB Network 注入器"] --> OVERLAY
+        OPS["Ops 运维注入器"] --> OVERLAY
     end
     IMG --> ESP["super / FAT32 EFI"]
     OVERLAY --> ROOT["Debian 13 rootfs"]
@@ -123,15 +126,21 @@ Dashboard 的 `munch-dash` 用户只读取 JSON，不加入 `docker` 组。Docke
 
 ## 5. 无头 Wayland 桌面与 PMIC 旁路供电
 
-### 5.1 labwc + wayvnc + waybar
+### 5.1 中文 Wayland 工作站与物理屏 Chromium Kiosk 防频闪管线
 
-`munch-desktop.service` 以 `linux:linux` 运行，systemd 建立独立的 `/run/munch-desktop`（0700）和 `/var/lib/munch-desktop`。labwc 使用 `WLR_BACKENDS=headless`、pixman 和 `WLR_LIBINPUT_NO_DEVICES=1` 创建虚拟 HEADLESS/NOOP 输出；物理屏的 cage + cog Kiosk 使用另一套 Wayland 运行时，两者不共享输出、输入设备或背光状态。
+`munch-desktop.service` 以 `linux:linux` 运行，systemd 建立独立的 `/run/munch-desktop`（0700）和 `/var/lib/munch-desktop`。labwc 使用 `WLR_BACKENDS=headless`、pixman 和 `WLR_LIBINPUT_NO_DEVICES=1` 创建虚拟 HEADLESS/NOOP 输出；会话优先启用 `zh_CN.UTF-8`，同步 `Munch-Dark` 窗口主题及 `/etc/munch-desktop/skel/` 下的 Fontconfig、GTK 3/4、Foot、Fuzzel 默认配置，并通过 `munch-browser` 包装器提供原生 Wayland 中文 Chromium、PCManFM、Mousepad、btop 与 `wl-clipboard` 双向剪贴板支持。
 
-启动器以 root 执行的 `--init` 阶段保留或生成 16 位十六进制密码、RSA 私钥和 TLS 证书，密码与私钥为 root:linux 0640。用户会话内用文件锁防止重复启动 waybar/wayvnc，读取保存的显示模式，并同步 labwc 默认配置；用户已修改的配置和符号链接会保留。Waybar 显示 CPU、内存、最高 SoC 热区温度、5G/USB 地址、电池与旁路状态，毛玻璃外观由半透明渐变和高光实现，pixman 路径不依赖实时背景模糊。
+物理屏 Kiosk（`munch-kiosk-launch.sh`）在独立 `cage` 会话中运行，与远程桌面完全隔离输出、输入设备与背光状态。为根治 AMOLED 局部刷新与合成器抖动导致的频闪，前后端采用协同防频闪管线：
+
+- 启动器优先选择原生 Wayland `chromium`（具备 `/dev/dri/renderD128` 时启用 Adreno 650 GPU 光栅化与 zero-copy，否则自动回退 `--disable-gpu` 或 `cog` DMA-BUF/软件渲染），并对 `/run/munch-dashboard/state` 的 DPMS 开关与 90°/270° 旋转施加 2 秒最小切换防抖窗口；`ScreenGuard` 在息屏后 1.5 秒内忽略合成器回流引发的假触控唤醒。
+- 前端将仪表盘视口严格锁定为 `873x393` 一屏裁剪层，隔离动画合成层、移除秒针高频 `backdrop-filter`、将防烧屏像素微移取整为整数像素、对非时钟页采用静态背景，并在 `/api/control` 写入后维持 2500ms 本地状态保护窗口，消除乐观 UI 回跳。
+
+启动器以 root 执行的 `--init` 阶段保留或生成 16 位十六进制密码、RSA 私钥和 TLS 证书，密码与私钥为 root:linux 0640。用户会话内用文件锁防止重复启动 waybar/wayvnc，读取保存的显示模式，并同步 labwc 默认配置；用户已修改的配置和符号链接会保留。Waybar 顶栏左侧提供快捷启动坞，右侧显示 CPU、内存、最高 SoC 热区温度、5G/USB 地址、电池与旁路状态。
 
 `munch-desktop-ctl` 是唯一日常控制入口：
 
 - `status [--json]`：只输出服务、labwc/wayvnc/waybar、监听、认证、实际/配置模式和凭据就绪布尔值，不泄露密码。
+- `apps [--json]`：探测工作站快捷方式对应的浏览器、文件管理器、文本编辑器与系统监控二进制就绪状态。
 - `mode [WxH@Hz]`：原子保存 `/var/lib/munch-desktop/mode`，并通过 `wlr-randr` 只切换 HEADLESS/NOOP 输出；失败时保留配置供下次启动。
 - `password show|rotate|set`：只有该子命令显示或修改秘密，轮换后需 `restart` 才生效。
 - `restart`：重启整个远程桌面会话，不影响物理 Kiosk。
@@ -146,9 +155,25 @@ Dashboard 的 `munch-dash` 用户只读取 JSON，不加入 `docker` 组。Docke
 2. 只有电量回落至 45% 以下且温度不高于 39°C 才写入 `Charging` 恢复，形成 15% 滞回，避免阈值附近反复切换。
 3. 内核补丁 `0177` 在 `smb5_init_seq` 锁定 `CHGR_CFG2` 软件寄存器控制（`CHARGING_ENABLE_CMD` `0x42`），并在驱动内通过 `charge_lock` 与 `user_charging_disabled` 序列化温控轮询，防止温度区变化覆盖用户停充指令；同时 `munch-charge-guard` 停充期间保持重申 `Not charging` 并支持 `desk60` / `travel100` 双模式动态切换。
 4. 不设置 `USBIN_SUSPEND`，USB VBUS 输入仍向 PMIC VSYS 供电，USB NCM 也不断开；停充且充电器在线时上报 `bypass_active=true`，即“电池不充电、系统由输入经 VSYS 直供”。
-5. `/run/munch-power/charge_guard.json` 通过临时文件加 `os.replace` 原子发布模式、阈值、循环次数和健康度。低权限 `munch-dashboard` 通过最小白名单 Unix Socket 服务 `munch-control-helper` 执行 `/api/control`（三档能效、充电模式、背光、手电筒），并通过 `/api/hub`（及宿主机 `push_host_companion.py`）持久化桌面伴侣名片、日历日程与实时 LRC 歌词。
+5. `/run/munch-power/charge_guard.json` 通过临时文件加 `os.replace` 原子发布模式、阈值、循环次数和健康度。低权限 `munch-dashboard` 通过最小白名单 Unix Socket 服务 `munch-control-helper` 执行 `/api/control`（三档能效、充电模式、背光、手电筒、USB 5G 共享开关），通过 `/api/hub`（及宿主机 `push_host_companion.py`）持久化桌面伴侣名片、日历日程与实时 LRC 歌词，并通过零依赖引擎 `munch_gtasks.py` 提供 `/api/tasks`（离线乐观队列 CRUD、OAuth 刷新与宿主机 `sync_google_tasks.py` 桥接同步，脱敏存储于 `/var/lib/munch-dashboard/`）。
 
 该机制依赖实际 PMIC/电量计 sysfs 契约，不能用服务 `active` 代替硬件状态验收。异常时应同时检查 `capacity`、`temp`、`online`、`status` 与快照时间戳，不要手工挂起 USB 输入来模拟停充。
+
+### 5.3 USB NCM 固定地址、链路自愈与按需 5G 共享
+
+`usb-network/` 将 USB Type-C 管理链路与按需网络共享解耦为三层组件：
+
+- `munch-usb-gadget.sh`：从 `/etc/munch-usb/mac.env` 或 `/etc/machine-id` SHA-256 派生固定单播 MAC，在 ConfigFS 写入 Microsoft OS Descriptors（`MSFT100` / `compatible_id=WINNCM`）使 Windows 11 免驱匹配原生 NCM；内置在线防解绑保护，UDC 已绑定且未传入 `--force-rebind` 时仅校正接口地址与队列参数，绝不中断当前 SSH 会话。
+- `munch-usb-ctl`：设置 `txqueuelen 2000`、`fq` 队列、GRO/GSO 及骁龙 870 大核（CPU 4–6，掩码 `0x70`）RPS/XPS 与 DWC3 IRQ 亲和性；切换共享时通过独立 `table inet munch_usb_nat` 执行原子替换与 TCP MSS 钳制，不触碰主机 `inet filter` 或 Docker 动态表，并将状态快照发布至 `/run/munch-usb/status.json`。
+- `munch-usb-daemon.py`（由 `munch-usb-dhcp.service` 托管）：每 0.4 秒巡检 UDC/carrier/IPv4 地址并在异常时瞬时自愈；托管 `dnsmasq`（缺失时自动回退内置绑定 `usb0` 的纯 Python DHCPv4 服务）。默认 `routerless` 模式通过空 Option 3/6 抑制网关与 DNS 下发，确保电脑原有 Wi-Fi 上网不受劫持；开启 `tethering` 后切换为下发 `172.16.42.1` 网关并经手机 5G/Wi-Fi 出口转发。
+
+### 5.4 宿主机热部署、健康医生与 Tailscale 组网
+
+`ops/` 提供面向无人值守长期运行的运维闭环：
+
+- `ops/scripts/munch_deploy.py` 与设备端接收器 `apply_overlay.py`：在宿主机内存中按 `kernel -> docker -> remote-desktop -> usb-network -> ops` 合并 overlay（可选调用 `build_dashboard.py` 在临时目录打包私有壁纸），经单条 SSH 通道校验 SHA256、排除受保护凭据文件（VNC 密钥/密码、Dashboard token、Google Tasks 凭据、固定 MAC），在同一目标文件系统暂存后原子 `os.replace`，失败逆序回滚，并仅对活跃服务执行安全热重载，全程不解绑 UDC 或重启 SSH。
+- `munch-health-doctor`（配合 `munch-health-doctor.timer` 每 15 分钟只读巡检）：对 `power`、`usb`、`mobile`、`storage`、`display`、`services` 六大维度等权计分（0–100），支持 `heal` 对白名单业务服务执行有限自愈，以及 `scene dorm|travel` 一键联动充电上限、CPU 能效与免抢网关模式。
+- `munch-install-tailscale.sh` 与 `munch-tailscale-router.service`：强制校验 `/etc/nftables.conf` 与线上 `input` 默认 `drop` 策略及 Tailscale GPG 主密钥指纹（`2596A99EAAB33821893C0A79458CA832957F5868`），可选将 `172.16.42.0/24` 作为子网路由安全发布至个人 tailnet。
 
 ## 6. nftables 公网边界与 MSS
 
