@@ -11,11 +11,18 @@ FILES = {
     "etc/munch-desktop/labwc/rc.xml": 0o644,
     "etc/munch-desktop/labwc/menu.xml": 0o644,
     "etc/munch-desktop/labwc/autostart": 0o755,
+    "etc/munch-desktop/skel/fontconfig/fonts.conf": 0o644,
+    "etc/munch-desktop/skel/gtk-3.0/settings.ini": 0o644,
+    "etc/munch-desktop/skel/gtk-4.0/settings.ini": 0o644,
+    "etc/munch-desktop/skel/foot/foot.ini": 0o644,
+    "etc/munch-desktop/skel/fuzzel/fuzzel.ini": 0o644,
     "etc/munch-desktop/waybar/config.jsonc": 0o644,
     "etc/munch-desktop/waybar/style.css": 0o644,
     "usr/local/sbin/munch-desktop-launch.sh": 0o755,
     "usr/local/sbin/munch-desktop-bar.py": 0o755,
     "usr/local/bin/munch-desktop-ctl": 0o755,
+    "usr/local/bin/munch-browser": 0o755,
+    "usr/share/themes/Munch-Dark/openbox-3/themerc": 0o644,
 }
 
 
@@ -41,6 +48,7 @@ def _self_test():
         assert len(written) == len(FILES)
         for path in written:
             rel = path.relative_to(target).as_posix()
+            assert path.read_bytes() == (OVERLAY / rel).read_bytes(), rel
             assert b"\r" not in path.read_bytes(), rel
             if os.name == "posix":
                 assert path.stat().st_mode & 0o777 == FILES[rel], rel

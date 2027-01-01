@@ -1,0 +1,19 @@
+[Unit]
+Description=K40S USB link monitor and DHCPv4 server
+Wants=munch-usb-gadget.service
+After=munch-usb-gadget.service nftables.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/munch-usb-daemon.py
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=1
+RuntimeDirectory=munch-usb
+StateDirectory=munch-usb
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

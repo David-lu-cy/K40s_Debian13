@@ -1,0 +1,11 @@
+[Unit]
+Description=K40S USB NCM management link
+After=systemd-modules-load.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/munch-usb-gadget.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,54 @@
+# Only bind an address already assigned to usb0 or tailscale0. Keep first setup on loopback.
+name: munch-dorm
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "2"
+
+services:
+  it-tools:
+    image: corentinth/it-tools:latest
+    platform: linux/arm64
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    logging: *bounded-logs
+    ports:
+      - "${MUNCH_BIND:-127.0.0.1}:8081:80"
+    tmpfs:
+      - /var/cache/nginx:size=32m
+      - /var/run:size=4m
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    platform: linux/arm64
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    logging: *bounded-logs
+    ports:
+      - "${MUNCH_BIND:-127.0.0.1}:3001:3001"
+    volumes:
+      - kuma-data:/app/data
+    tmpfs:
+      - /tmp:size=32m
+
+  alist:
+    profiles: ["storage"]
+    image: xhofe/alist:latest
+    platform: linux/arm64
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.75
+    logging: *bounded-logs
+    ports:
+      - "${MUNCH_BIND:-127.0.0.1}:5244:5244"
+    volumes:
+      - alist-data:/opt/alist/data
+    tmpfs:
+      - /tmp:size=32m
+
+volumes:
+  kuma-data: {}
+  alist-data: {}
