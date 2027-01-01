@@ -161,7 +161,6 @@ DPMS 由 `/run/munch-dashboard/state` 驱动，优先 `wlopm`，再回退 `wlr-r
 ```bash
 munch-desktop-ctl status
 munch-desktop-ctl status --json
-munch-desktop-ctl apps --json
 munch-desktop-ctl mode
 munch-desktop-ctl mode 1600x900@60Hz
 sudo munch-desktop-ctl password rotate
@@ -271,14 +270,14 @@ Dashboard 对 POST 要求 `application/json`，限制请求体大小并拒绝非
 
 ```bash
 curl -i http://172.16.42.1:8090/api/stats
-curl -s http://172.16.42.1:8090/api/tasks
+curl -s http://172.16.42.1:8090/api/gtasks
 sudo cat /etc/munch-dashboard/token
 cat /run/munch-docker/containers.json
 systemctl status munch-docker-stats
 sudo munch-health-doctor check --json
 ```
 
-Google Tasks 面板与月历联动由 `/api/tasks` 提供，离线乐观变更与 OAuth 令牌脱敏保存在 `/var/lib/munch-dashboard/gtasks_*.json`（权限 `0600`，`GET /api/tasks` 永远不回显 `client_secret`、`refresh_token` 或 `access_token`）；若设备无直连 Google 出口，可在宿主机运行 `python kernel/scripts/sync_google_tasks.py --host 172.16.42.1` 完成代理同步。日常全栈热更新与远程体检推荐在宿主机使用 `python ops/scripts/munch_deploy.py status --json` 或 `deploy-all`，设备端可通过 `sudo munch-health-doctor scene dorm` 一键恢复 60% 桌面停充与免抢网关直连模式，或运行 `sudo munch-install-tailscale.sh --dry-run` 校验 5G 异地组网前置条件。
+Google Tasks 面板与月历联动由 `/api/gtasks` 提供，离线乐观变更与 OAuth 令牌脱敏保存在 `/var/lib/munch-dashboard/gtasks_*.json`（权限 `0600`，`GET /api/gtasks` 永远不回显 `client_secret`、`refresh_token` 或 `access_token`）；若设备无直连 Google 出口，可在宿主机运行 `python kernel/scripts/sync_google_tasks.py --host 172.16.42.1` 完成代理同步。日常全栈热更新与远程体检推荐在宿主机使用 `python ops/scripts/munch_deploy.py status --json` 或 `deploy-all`，设备端可通过 `sudo munch-health-doctor scene dorm` 一键恢复 60% 桌面停充与免抢网关直连模式，或运行 `sudo munch-install-tailscale.sh --dry-run` 校验 5G 异地组网前置条件。
 
 Docker 快照为空不一定是 Docker 停止：检查 socket 是否存在、daemon 是否运行、cgroup 路径和导出器日志。导出器会重连事件流；如果网页拿到半份 JSON，检查是否绕过原子快照直接写目标文件。不要把 `munch-dash` 加入 `docker` 组作为修复手段。
 

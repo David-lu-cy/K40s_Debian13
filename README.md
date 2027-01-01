@@ -144,7 +144,7 @@ bash scripts/build_rootfs.sh \
 - USB 网络：手机固定 `172.16.42.1/24`（`WINNCM` 描述符 + 派生固定 MAC），DHCP 客户端地址 `172.16.42.10–172.16.42.50`；默认 `routerless` 免抢电脑网关，可经控制台或 `sudo munch-usb-ctl tethering on` 按需开启 USB 5G 共享 NAT。
 - 在线热部署与巡检：宿主机可执行 `python ops/scripts/munch_deploy.py status --json` 或 `deploy-all` 原子同步全部 overlay 并保留既有 VNC/Dashboard/OAuth 凭据；设备端 `munch-health-doctor` 提供 6 维体检与有限自愈。
 - SSH：USB 接入后连接 `ssh linux@172.16.42.1`；首次登录立即完成密钥硬化。
-- Dashboard：`http://172.16.42.1:8090`；支持 Google Tasks 双向同步（`/api/tasks` 及宿主机 `kernel/scripts/sync_google_tasks.py`），写操作要求 Bearer token 或可信本机 Kiosk。
+- Dashboard：`http://172.16.42.1:8090`；支持 Google Tasks 双向同步（`/api/gtasks` 及宿主机 `kernel/scripts/sync_google_tasks.py`），写操作要求 Bearer token 或可信本机 Kiosk。
 - Wayland VNC：`5900`，中文工作站内置 Chromium（`munch-browser`）、PCManFM、Mousepad、Foot、Fuzzel、btop 与双向剪贴板；默认启用密码与 TLS/RSA 认证，使用 `munch-desktop-ctl status` 查看会话与显示模式。
 - 内核文件级热更新：保留现有 `/boot` 文件系统，将同一构建的 Image、双 DTB、initramfs 写入 `/boot/boot/`，并先把匹配模块解压到 `/usr/lib/modules/` 后运行 `depmod`；此路径不清空 `/boot/autoinst/`。
 - Fastboot 整刷 `super`：会重建 EFI FAT32 并清空预先放入旧 `/boot/autoinst/` 的模块包，必须确保新镜像自带匹配归档，或 rootfs 已注入同一构建的模块。两条路径的完整步骤见运维手册。

@@ -139,8 +139,7 @@ Dashboard 的 `munch-dash` 用户只读取 JSON，不加入 `docker` 组。Docke
 
 `munch-desktop-ctl` 是唯一日常控制入口：
 
-- `status [--json]`：只输出服务、labwc/wayvnc/waybar、监听、认证、实际/配置模式和凭据就绪布尔值，不泄露密码。
-- `apps [--json]`：探测工作站快捷方式对应的浏览器、文件管理器、文本编辑器与系统监控二进制就绪状态。
+- `status [--json]`：只输出服务、labwc/wayvnc/waybar、监听、认证、实际/配置模式、工作站应用（`apps`）就绪状态和凭据就绪布尔值，不泄露密码。
 - `mode [WxH@Hz]`：原子保存 `/var/lib/munch-desktop/mode`，并通过 `wlr-randr` 只切换 HEADLESS/NOOP 输出；失败时保留配置供下次启动。
 - `password show|rotate|set`：只有该子命令显示或修改秘密，轮换后需 `restart` 才生效。
 - `restart`：重启整个远程桌面会话，不影响物理 Kiosk。
@@ -155,7 +154,7 @@ Dashboard 的 `munch-dash` 用户只读取 JSON，不加入 `docker` 组。Docke
 2. 只有电量回落至 45% 以下且温度不高于 39°C 才写入 `Charging` 恢复，形成 15% 滞回，避免阈值附近反复切换。
 3. 内核补丁 `0177` 在 `smb5_init_seq` 锁定 `CHGR_CFG2` 软件寄存器控制（`CHARGING_ENABLE_CMD` `0x42`），并在驱动内通过 `charge_lock` 与 `user_charging_disabled` 序列化温控轮询，防止温度区变化覆盖用户停充指令；同时 `munch-charge-guard` 停充期间保持重申 `Not charging` 并支持 `desk60` / `travel100` 双模式动态切换。
 4. 不设置 `USBIN_SUSPEND`，USB VBUS 输入仍向 PMIC VSYS 供电，USB NCM 也不断开；停充且充电器在线时上报 `bypass_active=true`，即“电池不充电、系统由输入经 VSYS 直供”。
-5. `/run/munch-power/charge_guard.json` 通过临时文件加 `os.replace` 原子发布模式、阈值、循环次数和健康度。低权限 `munch-dashboard` 通过最小白名单 Unix Socket 服务 `munch-control-helper` 执行 `/api/control`（三档能效、充电模式、背光、手电筒、USB 5G 共享开关），通过 `/api/hub`（及宿主机 `push_host_companion.py`）持久化桌面伴侣名片、日历日程与实时 LRC 歌词，并通过零依赖引擎 `munch_gtasks.py` 提供 `/api/tasks`（离线乐观队列 CRUD、OAuth 刷新与宿主机 `sync_google_tasks.py` 桥接同步，脱敏存储于 `/var/lib/munch-dashboard/`）。
+5. `/run/munch-power/charge_guard.json` 通过临时文件加 `os.replace` 原子发布模式、阈值、循环次数和健康度。低权限 `munch-dashboard` 通过最小白名单 Unix Socket 服务 `munch-control-helper` 执行 `/api/control`（三档能效、充电模式、背光、手电筒、USB 5G 共享开关），通过 `/api/hub`（及宿主机 `push_host_companion.py`）持久化桌面伴侣名片、日历日程与实时 LRC 歌词，并通过零依赖引擎 `munch_gtasks.py` 提供 `/api/gtasks`（离线乐观队列 CRUD、OAuth 刷新与宿主机 `sync_google_tasks.py` 桥接同步，脱敏存储于 `/var/lib/munch-dashboard/`）。
 
 该机制依赖实际 PMIC/电量计 sysfs 契约，不能用服务 `active` 代替硬件状态验收。异常时应同时检查 `capacity`、`temp`、`online`、`status` 与快照时间戳，不要手工挂起 USB 输入来模拟停充。
 

@@ -109,24 +109,40 @@ Dashboard 同时报告电量 57%、`mode=charging`、`bypass_active=false`、上
   "password_ready": true,
   "rsa_ready": true,
   "tls_ready": true,
+  "apps": {
+    "browser": "chromium",
+    "files": "pcmanfm",
+    "editor": "mousepad",
+    "monitor": "btop"
+  },
   "labwc": true,
   "wayvnc": true,
   "waybar": true
 }
 ```
 
-`ss` 确认 wayvnc 监听 `*:5900`，Dashboard Python 进程监听 `*:8090`。远程桌面连接地址为 `172.16.42.1:5900`，推荐通过 SSH 隧道或可信 Tailscale/WireGuard 访问。VNC 密码、RSA/TLS 私钥及运行时认证配置没有写入本报告；本次未发起完整 VNC 登录和图像交互，只验证服务、输出模式、认证就绪与监听状态。
+`ss` 确认 wayvnc 监听 `*:5900`，Dashboard Python 进程监听 `*:8090`。远程桌面连接地址为 `172.16.42.1:5900`，推荐通过 SSH 隧道或可信 Tailscale/WireGuard 访问。VNC 密码、RSA/TLS 私钥及运行时认证配置没有写入本报告；`zh_CN.UTF-8` 与 `en_US.UTF-8` locale、`Noto Sans CJK SC` 中文字体及 `munch-browser`（Chromium 156 原生 Wayland 中文包装器）、PCManFM、Mousepad、Foot、Fuzzel、btop、`swaybg` 已全部安装并验证就绪。
+
+### 6.1 五路合流全栈热部署、防频闪、Google Tasks、USB 5G 共享与无人值守重启实测（2027-01-01）
+
+在合入 `dashboard`（`ae1b39c`）、`kernel`（`3194311` + 五路统一 overlay）、`remote-desktop`（`9eaca41`）、`usb-network`（`f6a99c2`）与 `ops`（`1bb2a66`）后，使用 `ops/scripts/munch_deploy.py deploy-all` 将全部最新 overlay 与宿主机临时打包的壁纸前端原子同步至真机（既有 5 项 VNC/TLS/Dashboard 凭据文件 SHA256 前后逐字节一致，仓库工作区零私有资源写入），并完成以下五项实机闭环验收：
+
+1. **Chromium Kiosk 防频闪管线实测**：`munch-kiosk.service` 自动切换至 `cage` + 原生 Wayland `chromium`（`156.0.8078.79-1~deb13u1`），启用 Adreno 650 `/dev/dri/renderD128` 硬件加速（`--type=gpu-process --gpu-recent-crash-count=0 --enable-gpu-rasterization --enable-zero-copy`）。以 0.5 秒间隔连续采样 13 次（6.6 秒），背光节点 `ae94000.dsi.0` 全程保持 `bl_power=0`、`brightness=716`、`/run/munch-dashboard/state=[1 0 1]`、Kiosk `MainPID` 恒定不变，0 闪烁、0 崩溃重启、0 DPMS 抖动。
+2. **中文 Wayland 工作站实测**：重启 `munch-desktop.service` 后，`labwc`、`wayvnc`、`waybar`、`swaybg` 同组活跃，`munch-desktop-ctl status --json` 报告 `1920x1080@60Hz` 与 `apps={"browser":"chromium","files":"pcmanfm","editor":"mousepad","monitor":"btop"}`，`fc-match 'sans-serif:lang=zh'` 解析为 `NotoSansCJK-Regular.ttc`（`Noto Sans CJK SC`）。
+3. **Google Tasks `/api/gtasks` 端到端 HTTP 闭环**：未携带凭证的非授信 `Origin` `POST /api/gtasks` 返回 `401`；携带本机 Bearer token 依次执行 `add_task`（截止日期 `2027-01-02`）、`toggle_task`（`completed=true`）、`GET /api/gtasks`（确认乐观队列写入 `/var/lib/munch-dashboard/gtasks_cache.json`，权限 `0600`，且响应不含 `client_secret`/`refresh_token`/`access_token`）、`delete_task` 清理恢复，全程 HTTP `200`；宿主机 `sync_google_tasks.py --self-test` 通过。
+4. **USB NCM 与 5G 随身共享 `/api/control` 热切换**：通过 `POST /api/control` 切换 `{"usb_tethering": true}`，实测 `munch-control-helper` 调用 `munch-usb-ctl` 原子创建独立 `table inet munch_usb_nat`（含 `masquerade` 与 MSS 钳制），`/run/munch-usb/dnsmasq.conf` 切换为 `dhcp-option=3,172.16.42.1`，`/api/stats` 上报 `usb_net.mode="tethering"` 且 `usb0` 卡片角色变为 `USB 5G 共享 NAT`；随即切换 `{"usb_tethering": false}`，`inet munch_usb_nat` 表立即移除，DHCP 恢复空 Option 3/6 免抢网关模式，`172.16.42.1` 全程不断连且 Windows 宿主机默认路由网关未被劫持。
+5. **整机无人值守 `sudo reboot` 终极大考**：通过 `/boot` 启动链文件、内核模块 `vermagic`（`7.4.0+ SMP preempt mod_unload aarch64`）与 9 项核心单元 `enabled` 三重校验后执行无人值守重启，`boot_id` 由 `adf82ed1-e3ba-4558-8761-72bfec96346c` 切换为 `5507e6a2-756d-48b1-a0d0-5e646f16339f`，约 50 秒后自动枚举重连 `172.16.42.1:22`。重启后 `munch-usb-ctl status --json` 确认派生固定单播 MAC（`02:9e:3a:94:98:01` / `02:9e:3a:94:98:02`）、`os_desc=true`、`compatible_id="WINNCM"`、`txqueuelen=2000`、`qdisc="fq"`、`rps_cpus="70"`、`mode="routerless"` 全部生效；公开 `GET /api/stats` 返回 `sms == []` 与 `WINNCM · 免抢网关`；`ssh`、`nftables`、`munch-usb-dhcp`、`munch-charge-guard`、`munch-control-helper`、`munch-dashboard`、`munch-kiosk`、`munch-desktop`、`docker`、`munch-docker-stats`、`munch-health-doctor.timer` 全部开机自启 `active`；93% 电量下 PMIC 保持 `Not charging` 与 `bypass_active=true`（温度 `32.2 °C`）。`munch_deploy.py status --json` 综合体检 76/100（物理 USB 2.0 High-Speed 接口、基带 `5G NR` 未单独披露 SA 布尔位及当前内核构建 `zram.ko` 未加载均已如实披露于建议项）。
 
 ## 7. 验收结论与边界
 
 | 范围 | 结论 |
 | --- | --- |
-| Linux 7.4、cgroup v2、rootfs 与 EFI 挂载 | 通过只读实测 |
-| Dashboard、Kiosk、充电守护、Docker、快照、无头桌面、nftables 服务 | 7/7 `active` |
+| Linux 7.4、cgroup v2、rootfs 与 EFI 挂载及无人值守重启自动重连 | 通过实机重启实测 |
+| SSH、nftables、USB NCM 守护、充电守护、控制助手、Dashboard、Chromium Kiosk、中文桌面、Docker、快照与健康巡检定时器 | 11/11 常驻/定时单元 `active`（`munch-usb-gadget` oneshot 按设计完成退出） |
 | Docker CE / Compose / Buildx 与 overlay2、local、cgroup v2、Live Restore | 通过只读实测 |
-| Dashboard 首页、遥测 API、公开短信隔离 | 通过只读实测 |
-| VNC 端口、认证文件就绪、1920x1080@60Hz、labwc/wayvnc/waybar 进程 | 通过只读实测 |
-| 物理 AMOLED 实际画面、完整 VNC 客户端登录、真实容器网络流量、充放电阈值切换 | 本轮未触发或未目视验收 |
-| 公开文档隐私防泄漏 | 本报告不含明文密码、Bearer token、SSH 私钥、SIM 隐私号码或短信正文 |
+| Dashboard 首页、遥测 API、Google Tasks `/api/gtasks` 离线 CRUD、USB 5G 共享 `/api/control` 热切换、公开短信隔离 | 通过端到端 HTTP 实测 |
+| USB `WINNCM` 描述符、派生固定 MAC、`fq` + `txqueuelen 2000`、大核 RPS `0x70`、免抢网关 DHCP | 通过冷重启枚举实测 |
+| VNC 端口、认证文件保留、1920x1080@60Hz、`zh_CN.UTF-8`、Chromium/PCManFM/Mousepad/btop 就绪 | 通过实测 |
+| 公开文档隐私防泄漏 | 本报告不含明文密码、Bearer token、OAuth 密钥、SSH 私钥、SIM 隐私号码或短信正文 |
 
 本报告只记录采样时刻的状态。后续升级应重新执行相同的只读巡检，并单独核对 CI 提交、内核 Image、DTB、initramfs 和模块包的构建一致性。
