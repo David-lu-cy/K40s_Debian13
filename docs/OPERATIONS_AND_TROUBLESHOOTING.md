@@ -106,7 +106,7 @@ journalctl -u munch-sdx55-boot -u munch-modem-daemon -u munch-modem -b
 | `FALLBACK_DNS` | 空 | 仅在运营商 DNS 不可靠时设置；优先由 systemd-resolved 按接口管理 |
 | `PCIE_RUNTIME_PM` | `on` | 在线后是否允许 PCIe runtime PM；排障时可固定 `on`，稳定性确认后再评估 `auto` |
 | `SMS_WEBHOOK_URL` | 空 | 可选 HTTP(S) webhook；短信正文会离开本机，公网应只用 HTTPS |
-| `MUNCH_WEBHOOK_FORMAT` | `auto` | `auto` / `bark` / `gotify` / `telegram` 或通用 JSON；显式值覆盖 URL 自动识别 |
+| `MUNCH_WEBHOOK_FORMAT` | `auto` | `auto` / `generic` / `bark` / `wecom` / `gotify` / `telegram`；显式值覆盖 URL 自动识别 |
 | `MUNCH_WEBHOOK_CHAT_ID` | 空 | Telegram 接收方；也可由 URL 的 `chat_id` 查询参数提供 |
 
 修改后重启 `munch-modem` 与 `munch-modem-daemon`。同时抓状态、QMI 和网络配置，不要只看“接口存在”判断业务正常。默认路由 metric 400，DNS 写入 per-link resolved 配置，避免覆盖 Wi-Fi。
@@ -129,13 +129,62 @@ tc -s qdisc show dev rmnet_data0
 
 TC 命令重启或接口重建后需重新应用。不要把蜂窝峰值当持续带宽。排查 TLS 卡顿按顺序检查：接口 MTU、路由 MTU、`nftables.conf` 的 forward MSS 规则、路径 ICMP/ICMPv6，再调整 CAKE。MSS 钳制只作用于 forwarded TCP SYN，本机直连连接仍依赖路由与 PMTUD。
 
-### 3.4 短信抽屉与 Webhook 排障
+### 3.4 短信抽屉与 Bark / 企业微信 / Telegram 推送
 
-- 本机 Kiosk 直接读取完整快照；远端浏览器打开“短信 / 扩展”后需输入 Dashboard Bearer token。公开 `/api/stats` 返回空 `sms` 是预期隐私边界，不是收件箱丢失。
-- 短信最多持久保留 30 条，API 最多返回 5 条。先检查 `/var/lib/munch-modem/inbox.json` 的权限与原子更新，再检查 WMS indication 和 300 秒补偿轮询；不要把文件内容复制到 issue、CI 或验收报告。
-- Webhook 发送首次请求后最多重试 3 次，间隔 1、2、4 秒，仅网络错误、429 和 5xx 重试。其他 4xx 通常表示 URL、令牌或接收方配置错误，应修复配置而不是增加重试。
-- 运行 `journalctl -u munch-modem-daemon -b` 只应看到通用成功/失败与字符数，不应出现号码、正文、完整 Webhook URL 或响应内容。不要在生产启用 `--debug-pdu`。
-- 重试任务仅存在内存中，没有持久队列；重启守护进程可能丢失在途通知。验收使用虚构测试载荷和接收端，不发送真实验证码。
+本机 Kiosk 直接读取完整快照；远端浏览器打开“短信 / 扩展”后需输入 Dashboard Bearer token。公开 `/api/stats` 返回空 `sms` 是预期隐私边界，不是收件箱丢失。短信最多持久保留 30 条，API 最多返回 5 条；不要把 `/var/lib/munch-modem/inbox.json` 的内容复制到 issue、CI 或验收报告。
+
+`munch-modem-daemon.service` 通过 `EnvironmentFile=-/etc/munch-modem.conf` 读取推送配置。真实 URL 内含 Bark key、企业微信 key 或 Telegram Bot token，只允许保存在设备上：用 `sudoedit /etc/munch-modem.conf` 编辑，执行 `sudo chmod 600 /etc/munch-modem.conf`，不要把配置、终端转储或 `systemctl show -p Environment` 的输出发到仓库和报告。公网 URL 必须使用 HTTPS；HTTP 仅用于回环 mock。以下占位符必须替换，示例本身不是可用凭据。
+
+**Bark**：在 Bark App 中复制自己的推送 URL，填写 key 路径：
+
+```ini
+SMS_WEBHOOK_URL="https://api.day.app/REPLACE_WITH_BARK_KEY"
+MUNCH_WEBHOOK_FORMAT="bark"
+MUNCH_WEBHOOK_CHAT_ID=""
+```
+
+**企业微信群机器人**：在目标群添加群机器人并复制 webhook，保留 `key` 查询参数。`wecom` 发送企业微信要求的 `msgtype=text` JSON：
+
+```ini
+SMS_WEBHOOK_URL="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=REPLACE_WITH_WECOM_KEY"
+MUNCH_WEBHOOK_FORMAT="wecom"
+MUNCH_WEBHOOK_CHAT_ID=""
+```
+
+**Telegram Bot**：通过 BotFather 创建 Bot，让接收用户或群先与 Bot 建立会话，再配置 Bot API 端点和接收方 ID：
+
+```ini
+SMS_WEBHOOK_URL="https://api.telegram.org/botREPLACE_WITH_BOT_TOKEN/sendMessage"
+MUNCH_WEBHOOK_FORMAT="telegram"
+MUNCH_WEBHOOK_CHAT_ID="REPLACE_WITH_CHAT_ID"
+```
+
+`MUNCH_WEBHOOK_CHAT_ID` 可填数字 ID 或 `@channel`；也可把它放到 URL 末尾的 `?chat_id=...`，URL 参数优先。三者在 `auto` 下也可按官方 URL 自动识别，但显式格式更便于排障，自托管或兼容端点必须显式选择格式。
+
+保存后重启并检查：
+
+```bash
+sudo systemctl restart munch-modem-daemon.service
+systemctl is-active munch-modem-daemon.service
+journalctl -u munch-modem-daemon.service -b --grep 'SMS webhook'
+```
+
+配置不支持热加载，修改后必须重启该服务。校验会拒绝非 HTTP(S)、缺主机或端口非法的 URL、未知格式、缺 `key` 的企业微信 URL，以及缺 `chat_id` 或端点路径错误的 Telegram 自动识别配置。错误只禁用 webhook，不中断 modem、收件箱或数据面；日志为脱敏的 `SMS webhook disabled: <原因>`。
+
+**本地闭环自测**：在 kernel 仓运行以下命令。测试用虚构短信「【测试】您的验证码为 123456」和回环 HTTP 接收端，实际经过 `_record_sms`、异步线程、企业微信 JSON 编码及 HTTP POST，并模拟 500→429→200；不需要真实凭据或公网。
+
+```bash
+python3 -m unittest tests.test_pipeline.WebhookTests -v
+python3 overlay/usr/local/sbin/munch-modem-daemon.py --self-test
+```
+
+**排障顺序**：
+
+- 推送依赖设备主动访问公网。若 `ip -s link show dev rmnet_data0` 的 RX 恒为 0，且没有其他可用 Wi-Fi/路由出口，Bark、企业微信和 Telegram 都会失败；先按 3.5 节恢复数据面，再检查路由和 `resolvectl status`。能收短信不代表能访问公网 HTTP。
+- 首次请求后最多重试 3 次，间隔 1、2、4 秒，仅网络错误、429 和 5xx 重试。400/401/403/404 等其他 4xx 通常表示 URL、令牌、群机器人或接收方配置错误，应修复配置而不是增加重试。
+- 日志只应出现 `SMS webhook delivered`、通用失败和短信字符数，不应出现号码、正文、完整 Webhook URL 或响应内容。不要在生产启用 `--debug-pdu`，也不要用会打印完整 URL 的命令排障。
+- 重试任务仅存在内存中，没有持久队列；重启守护进程可能丢失在途通知。短信先写本地收件箱再异步推送，推送失败不回滚本地短信。
+- 若收件箱也没有新短信，再检查 `/var/lib/munch-modem/inbox.json` 权限、WMS indication 和 300 秒补偿轮询；这与 webhook 网络故障是两条不同链路。验收使用虚构测试载荷和接收端，不发送真实验证码。
 
 ### 3.5 公网 IP、IPv6 入站边界与 5G 数据面假死排查
 

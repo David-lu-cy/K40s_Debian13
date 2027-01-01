@@ -150,7 +150,7 @@ bash scripts/build_rootfs.sh \
 - Wayland VNC：`5900`，中文工作站内置 Chromium（`munch-browser`）、PCManFM、Mousepad、Foot、Fuzzel、btop 与双向剪贴板；默认启用密码与 TLS/RSA 认证，使用 `munch-desktop-ctl status` 查看会话与显示模式。
 - 内核文件级热更新：保留现有 `/boot` 文件系统，将同一构建的 Image、双 DTB、initramfs 写入 `/boot/boot/`，并先把匹配模块解压到 `/usr/lib/modules/` 后运行 `depmod`；此路径不清空 `/boot/autoinst/`。
 - Fastboot 整刷 `super`：会重建 EFI FAT32 并清空预先放入旧 `/boot/autoinst/` 的模块包，必须确保新镜像自带匹配归档，或 rootfs 已注入同一构建的模块。两条路径的完整步骤见运维手册。
-- 短信与电源：远端浏览器需凭 Bearer token 解锁短信抽屉，公开 `/api/stats` 的 `sms` 始终为空；`munch-charge-guard` 状态见 `/run/munch-power/charge_guard.json`，不要把“60% 电量”直接等同于正在旁路。
+- 短信与电源：远端浏览器需凭 Bearer token 解锁短信抽屉，公开 `/api/stats` 的 `sms` 始终为空；Bark、企业微信和 Telegram 验证码推送配置及 mock 自测见[运维手册 3.4 节](./docs/OPERATIONS_AND_TROUBLESHOOTING.md#34-短信抽屉与-bark--企业微信--telegram-推送)；`munch-charge-guard` 状态见 `/run/munch-power/charge_guard.json`，不要把“60% 电量”直接等同于正在旁路。
 - 救援：串口/GRUB Telnet `:23` 仅在主动进入救援环境时使用；不要把 Telnet 暴露到 5G 公网。
 
 ## 文档导航
