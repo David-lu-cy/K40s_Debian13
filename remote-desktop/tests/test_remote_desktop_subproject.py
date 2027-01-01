@@ -1,4 +1,5 @@
-"""Offline contract tests. Linux commands are always mocked or disabled."""
+"""Offline contract tests. No service or graphical application is started."""
+import configparser
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -6,6 +7,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +20,24 @@ ROOT = Path(__file__).resolve().parents[1]
 OVERLAY = ROOT / "overlay"
 ETC = OVERLAY / "etc/munch-desktop"
 CTL = OVERLAY / "usr/local/bin/munch-desktop-ctl"
+BROWSER = CTL.with_name("munch-browser")
+LAUNCHER = OVERLAY / "usr/local/sbin/munch-desktop-launch.sh"
+SETUP = ROOT / "scripts/setup_remote_desktop.sh"
 INJECTOR = ROOT / "scripts/inject_remote_desktop.py"
+URL = "http://127.0.0.1:8090"
+DOCK = {
+    "launcher": "fuzzel",
+    "term": "foot",
+    "browser": "/usr/local/bin/munch-browser",
+    "files": "pcmanfm",
+    "editor": "mousepad",
+    "monitor": "foot -e btop",
+    "dashboard": f"/usr/local/bin/munch-browser {URL}",
+}
+SECRETS = ("vnc-password", "rsa_key.pem", "tls_key.pem", "tls_cert.pem")
+SH = shutil.which("sh")
+if not SH and os.name == "nt" and shutil.which("git"):
+    SH = shutil.which(str(Path(shutil.which("git")).parents[1] / "bin/sh.exe"))
 
 
 def load(path):
@@ -28,6 +48,7 @@ def load(path):
 
 
 ctl = load(CTL)
+browser = load(BROWSER)
 bar = load(OVERLAY / "usr/local/sbin/munch-desktop-bar.py")
 injector = load(INJECTOR)
 REPORT = """HDMI-A-1 Monitor
@@ -53,40 +74,240 @@ class DesktopTests(unittest.TestCase):
     def test_unix_lf(self):
         for path in ROOT.rglob("*"):
             if path.is_file() and not {".git", "__pycache__", ".venv"}.intersection(path.parts):
-                self.assertNotIn(b"\r", path.read_bytes(), path)
+                data = path.read_bytes()
+                self.assertNotIn(b"\r", data, path)
+                self.assertTrue(data.endswith(b"\n"), path)
 
     def test_xml_and_menu(self):
-        self.assertEqual(ET.parse(ETC / "labwc/rc.xml").getroot().tag, "labwc_config")
+        rc = ET.parse(ETC / "labwc/rc.xml")
+        self.assertEqual(rc.getroot().tag, "labwc_config")
+        theme = OVERLAY / "usr/share/themes" / rc.findtext("theme/name") / "openbox-3/themerc"
+        colors = theme.read_text(encoding="utf-8")
+        for state in ("active", "inactive"):
+            for attr in ("border.color", "title.bg.color", "label.text.color"):
+                self.assertIn(f"window.{state}.{attr}: #", colors)
+        bindings = {node.get("key"): node.find("action") for node in rc.findall("./keyboard/keybind")}
+        self.assertEqual(bindings["A-Tab"].get("name"), "NextWindow")
+        for key, app in {"W-Return": "term", "W-d": "launcher", "A-F2": "launcher",
+                         "W-e": "files", "W-b": "browser", "W-m": "monitor"}.items():
+            self.assertEqual(bindings[key].get("name"), "Execute")
+            self.assertEqual(bindings[key].get("command"), DOCK[app])
         menu = ET.parse(ETC / "labwc/menu.xml")
-        commands = {node.get("command") for node in menu.findall(".//action[@name='Execute']")}
-        self.assertTrue({"foot", "fuzzel", "xdg-open http://127.0.0.1:8090"} <= commands)
+        self.assertEqual(menu.getroot().tag, "openbox_menu")
+        items = {item.get("label"): item.find("action[@name='Execute']").get("command")
+                 for item in menu.findall("./menu[@id='root-menu']/item")}
+        self.assertTrue({*DOCK.values(), f"xdg-open {URL}"} <= set(items.values()))
+        labels = {"网页浏览器 (Chromium)": "browser", "文件管理器 (PCManFM)": "files",
+                  "文本编辑器 (Mousepad)": "editor", "系统监控 (btop)": "monitor",
+                  "K40S 控制台 (:8090)": "dashboard"}
+        for label, app in labels.items():
+            self.assertEqual(items[label], DOCK[app])
         submenu = menu.find(".//menu[@id='res-menu']")
         modes = {"1920x1080", "1600x900", "1280x720", "2400x1080"}
         self.assertEqual({a.get("command") for a in submenu.findall("./item/action")},
                          {f"/usr/local/bin/munch-desktop-ctl mode {m}@60Hz" for m in modes})
 
-    def test_waybar_and_session(self):
+    def test_fonts_and_dark_defaults(self):
+        skel = ETC / "skel"
+        fonts = ET.parse(skel / "fontconfig/fonts.conf")
+        self.assertEqual(fonts.getroot().tag, "fontconfig")
+        aliases = {node.findtext("family"): node.findtext("prefer/family") for node in fonts.findall("alias")}
+        self.assertEqual(aliases["sans-serif"], "Noto Sans CJK SC")
+        self.assertEqual(aliases["monospace"], "Noto Sans Mono CJK SC")
+        edits = {e.get("name"): e[0].text for e in fonts.findall("./match[@target='font']/edit")}
+        self.assertEqual(edits, {"antialias": "true", "hinting": "true", "hintstyle": "hintslight", "rgba": "rgb"})
+        for version in (3, 4):
+            settings = configparser.ConfigParser()
+            settings.read(skel / f"gtk-{version}.0/settings.ini", encoding="utf-8")
+            gtk = settings["Settings"]
+            self.assertTrue(gtk.getboolean("gtk-application-prefer-dark-theme"))
+            self.assertEqual(gtk["gtk-theme-name"], "Adwaita-dark")
+            self.assertEqual(gtk["gtk-icon-theme-name"], "Adwaita")
+            self.assertEqual(gtk["gtk-font-name"], "Noto Sans CJK SC 10")
+        for app in ("foot", "fuzzel"):
+            settings = configparser.ConfigParser()
+            settings.read(skel / app / f"{app}.ini", encoding="utf-8")
+            self.assertIn("Noto Sans", settings["main"]["font"])
+            self.assertLess(int(settings["colors"]["background"][:2], 16), 64)
+            if app == "foot":
+                self.assertEqual(settings["main"]["font"], "Noto Sans Mono CJK SC:size=11")
+                self.assertRegex(settings["main"]["pad"], r"^[1-9]\d*x[1-9]\d*$")
+
+    def test_waybar(self):
         cfg = json.loads((ETC / "waybar/config.jsonc").read_text(encoding="utf-8"))
+        css = (ETC / "waybar/style.css").read_text(encoding="utf-8")
         self.assertEqual(cfg["position"], "top")
-        modules = cfg["modules-left"] + cfg["modules-center"] + cfg["modules-right"]
-        self.assertCountEqual(modules, ["custom/hostname", "cpu", "custom/temperature", "memory",
-                                        "custom/network", "custom/battery", "clock"])
+        self.assertEqual(cfg["modules-left"], ["custom/hostname", *("custom/" + name for name in DOCK)])
+        self.assertEqual(cfg["modules-right"], ["cpu", "custom/temperature", "memory",
+                                                "custom/network", "custom/battery", "clock"])
+        for name, command in DOCK.items():
+            module = cfg["custom/" + name]
+            self.assertEqual(module["on-click"], command)
+            self.assertTrue(module["format"])
+            self.assertIn(f"#custom-{name}:hover", css)
         for name in ("temperature", "network", "battery"):
             self.assertEqual(cfg["custom/" + name]["exec"], f"/usr/local/sbin/munch-desktop-bar.py {name}")
-        script = (OVERLAY / "usr/local/sbin/munch-desktop-launch.sh").read_text(encoding="utf-8")
+
+    def test_session_isolation_and_upgrade_hashes(self):
+        script = LAUNCHER.read_text(encoding="utf-8")
         for item in ('if [ ! -s "$PASS_FILE" ]', 'ADDR="127.0.0.1"', "enable_auth=true",
                      "umask 077", "WLR_BACKENDS=headless", "flock -n", "menu.xml rc.xml autostart",
+                     "WLR_LIBINPUT_NO_DEVICES=1", "XDG_RUNTIME_DIR=/run/munch-desktop",
+                     "LANG=zh_CN.UTF-8", "fontconfig/fonts.conf", "gtk-3.0/settings.ini",
+                     "gtk-4.0/settings.ini", "foot/foot.ini", "fuzzel/fuzzel.ini",
                      "/etc/munch-desktop/waybar/config.jsonc", "/etc/munch-desktop/waybar/style.css",
                      "$HOME/.config/waybar/config.jsonc", 'cmp -s "$dest" "$defaults/$f"'):
             self.assertIn(item, script)
-        self.assertIn("MUNCH_DESKTOP_SESSION_MANAGED", (ETC / "labwc/autostart").read_text())
-        setup = (ROOT / "scripts/setup_remote_desktop.sh").read_text(encoding="utf-8")
-        for item in ("labwc", "wayvnc", "waybar", "wlr-randr", "foot", "fuzzel", "nft -c -f"):
+        autostart = (ETC / "labwc/autostart").read_text(encoding="utf-8")
+        self.assertIn("MUNCH_DESKTOP_SESSION_MANAGED", autostart)
+        self.assertIn("swaybg -c", autostart)
+        for item in ("/dev/tty7", "/run/munch-kiosk", "/dev/dri/card", "WLR_BACKENDS=drm"):
+            self.assertNotIn(item, script + autostart)
+        whitelist = script.split('case "$f:$(sha256sum', 1)[1].split("*) continue", 1)[0]
+        for entry in (
+            "menu.xml:158ded09207b12f5dafc3a485173bcc43ef0598ec6a8f33814471b771e5005b2",
+            "rc.xml:3b1eda555fd7b3c30f7917823b3e1ba947e2b7dcd08a299abf7ed7b9fd20ed8b",
+            "menu.xml:26b2f7cba2a439f2abce3365d407e7c1aa21d55ff93a6324dc1116cf15b8330c",
+            "rc.xml:12aecf77174aca46403bb860f16673fab21bd959dbc3de2b6e9bf53ce9b8d03a",
+            "autostart:182e8258157562edbb22062800eefd60e52bc3f13fb5c53b89cc1c2fb9fbde6e",
+        ):
+            self.assertIn(entry, whitelist)
+
+    def test_setup_packages_and_locale_idempotency(self):
+        setup = SETUP.read_text(encoding="utf-8")
+        core = """labwc wayvnc waybar wlr-randr foot fuzzel btop htop wl-clipboard dbus-daemon
+                  chromium pcmanfm mousepad adwaita-icon-theme locales fonts-noto-cjk xdg-utils
+                  libgl1-mesa-dri libegl-mesa0 python3 openssl openssh-client iproute2 nftables
+                  util-linux diffutils swaybg fonts-font-awesome"""
+        install = setup.split("apt-get install", 1)[1].split("\n\n", 1)[0]
+        self.assertLessEqual(set(core.split()), set(install.split()))
+        optional = setup.split("for pkg in ", 1)[1].split(";", 1)[0].split()
+        self.assertLessEqual({"chromium-l10n", "papirus-icon-theme", "gnome-themes-extra", "thunar", "geany"},
+                             set(optional))
+        self.assertIn('apt-cache show "$pkg" >/dev/null 2>&1', setup)
+        self.assertIn('set -- "$@" "$pkg"', setup)
+        self.assertIn('"$@"', install)
+        for item in ("nft -c -f /etc/nftables.conf", "if [ ! -e /etc/default/munch-desktop ]",
+                     "MUNCH_DESKTOP_ADDRESS=127.0.0.1", "python3 - /etc/locale.gen", "\nlocale-gen\n"):
             self.assertIn(item, setup)
+        locale_script = setup.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        self.put("locale.gen", "# keep\n# zh_CN.UTF-8 UTF-8\nfr_FR.UTF-8 UTF-8\n"
+                 " en_US.UTF-8  UTF-8\nen_US.UTF-8 UTF-8")
+        for _ in range(2):
+            subprocess.run([sys.executable, "-c", locale_script, "locale.gen"], cwd=self.root,
+                           check=True, timeout=10)
+            self.assertEqual((self.root / "locale.gen").read_bytes(),
+                             b"# keep\nfr_FR.UTF-8 UTF-8\nzh_CN.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n")
+
+    @unittest.skipUnless(SH, "requires POSIX sh or Git for Windows")
+    def test_shell_syntax_and_config_sync(self):
+        for path in (LAUNCHER, SETUP, ETC / "labwc/autostart"):
+            subprocess.run([SH, "-n"], input=path.read_bytes(), check=True, timeout=10)
+        script = LAUNCHER.read_text(encoding="utf-8")
+        sync = script[script.index("sync_defaults()"):script.index("if command -v dbus-run-session")]
+        sync = 'set -eu\nHOME="$PWD/home"\nETC_DIR="$PWD/etc/munch-desktop"\n' + sync
+        injector.inject_overlay(self.root)
+        self.put("home/.config/labwc/menu.xml", "personal menu\n")
+        self.put("home/.config/gtk-3.0/settings.ini", "custom settings\n")
+        self.put("home/.config/labwc/rc.xml", "previous defaults\n")
+        self.put("home/.config/labwc/.munch-defaults/rc.xml", "previous defaults\n")
+        config = self.root / "home/.config"
+
+        def synchronize():
+            subprocess.run([SH, "-s"], cwd=self.root, input=sync.encode(), check=True, timeout=20)
+
+        synchronize()
+        for path in ("labwc/rc.xml", "labwc/autostart", "foot/foot.ini", "fontconfig/fonts.conf",
+                     "gtk-4.0/settings.ini", "fuzzel/fuzzel.ini"):
+            source = ETC if path.startswith("labwc/") else ETC / "skel"
+            dest = config / path
+            self.assertEqual(dest.read_bytes(), (source / path).read_bytes())
+            self.assertEqual((dest.parent / ".munch-defaults" / dest.name).read_bytes(), dest.read_bytes())
+        self.put("home/.config/foot/foot.ini", "user edit\n")
+        self.put("etc/munch-desktop/skel/foot/foot.ini", "new defaults\n")
+        self.put("etc/munch-desktop/skel/gtk-4.0/settings.ini", "updated GTK\n")
+        if os.name == "posix":
+            self.put("other", "symlink target\n")
+            fonts = config / "fontconfig/fonts.conf"
+            fonts.unlink()
+            fonts.symlink_to(self.root / "other")
+        synchronize()
+        self.assertEqual((config / "labwc/menu.xml").read_bytes(), b"personal menu\n")
+        self.assertEqual((config / "gtk-3.0/settings.ini").read_bytes(), b"custom settings\n")
+        self.assertEqual((config / "foot/foot.ini").read_bytes(), b"user edit\n")
+        self.assertEqual((config / "gtk-4.0/settings.ini").read_bytes(), b"updated GTK\n")
+        if os.name == "posix":
+            self.assertTrue(fonts.is_symlink())
+            self.assertEqual(fonts.read_bytes(), b"symlink target\n")
+
+    @unittest.skipUnless(SH, "requires POSIX sh or Git for Windows")
+    def test_credential_init_preserves_existing_keys(self):
+        # Run only --init with a temporary etc directory and no privileged operations.
+        script = LAUNCHER.read_text(encoding="utf-8")
+        init = script[:script.index("    exit 0")].replace('ETC_DIR="/etc/munch-desktop"', 'ETC_DIR="$PWD/etc"')
+        init = init.replace("ssh-keygen ", "unexpected_keygen ")
+        mocks = """
+getent() { return 0; }
+install() { return 0; }
+chown() { return 0; }
+chmod() { return 0; }
+unexpected_keygen() { exit 12; }
+openssl() {
+  [ "$1" = req ] && [ "$5" = "$TLS_KEY" ] || exit 13
+  echo replacement-cert > "$TLS_CERT"
+}
+"""
+        script = (mocks + init + "    exit 0 ;;\nesac\n").encode()
+
+        def initialize():
+            return subprocess.run([SH, "-s", "--", "--init"], cwd=self.root, input=script,
+                                  capture_output=True, timeout=10)
+
+        for name in SECRETS:
+            self.put("etc/" + name, name)
+        result = initialize()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in SECRETS:
+            self.assertEqual((self.root / "etc" / name).read_bytes(), name.encode())
+        cert = self.root / "etc/tls_cert.pem"
+        cert.unlink()
+        result = initialize()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(cert.read_bytes(), b"replacement-cert\n")
+        key = self.root / "etc/tls_key.pem"
+        self.assertEqual(key.read_bytes(), b"tls_key.pem")
+        key.unlink()
+        self.assertNotEqual(initialize().returncode, 0)
+        self.assertEqual(cert.read_bytes(), b"replacement-cert\n")
+
+    def test_browser_command(self):
+        def preview(installed, renderer, dri, *args):
+            with patch.object(shutil, "which", side_effect=lambda name: name in installed), \
+                    patch.object(Path, "exists", return_value=dri), \
+                    patch.dict(os.environ, {"WLR_RENDERER": renderer, "LIBGL_ALWAYS_SOFTWARE": "0"}), \
+                    patch.object(os, "execvp") as execute, contextlib.redirect_stdout(io.StringIO()) as out:
+                browser.main(["--print-cmd", *args])
+                execute.assert_not_called()
+                return shlex.split(out.getvalue())
+
+        cmd = preview(["chromium-browser", "chromium"], "pixman", True)
+        self.assertEqual((cmd[0], cmd[-1]), ("chromium", URL))
+        self.assertLessEqual({"--ozone-platform=wayland", "--enable-features=UseOzonePlatform",
+                              "--no-first-run", "--no-default-browser-check", "--disable-dev-shm-usage",
+                              "--lang=zh-CN", "--disable-gpu"}, set(cmd))
+        self.assertNotIn("--no-sandbox", cmd)
+        self.assertIn("--disable-gpu", preview(["chromium"], "gles2", False))
+        url = "https://example.invalid/a b?x=1&y='2'"
+        gpu = preview(["chromium-browser"], "gles2", True, url)
+        self.assertEqual((gpu[0], gpu[-1]), ("chromium-browser", url))
+        self.assertNotIn("--disable-gpu", gpu)
+        self.assertEqual(preview([], "pixman", False), ["xdg-open", URL])
+        self.assertEqual(preview([], "gles2", True, url), ["xdg-open", url])
 
     def test_injection_matches_kernel_and_preserves_secrets(self):
         kernel = ROOT.parent / "kernel/overlay"
-        self.put("etc/munch-desktop/vnc-password", "preserve-me\n")
+        for name in SECRETS:
+            self.put(f"etc/munch-desktop/{name}", "preserve-me\n")
         files = injector.inject_overlay(self.root)
         source = {p.relative_to(OVERLAY) for p in OVERLAY.rglob("*")
                   if p.is_file() and "__pycache__" not in p.parts}
@@ -96,10 +317,13 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual((self.root / rel).read_bytes(), data, rel)
             if kernel.exists():
                 self.assertEqual((kernel / rel).read_bytes(), data, rel)
+            executable = rel.suffix in (".sh", ".py") or rel.name in ("autostart", CTL.name, BROWSER.name)
+            mode = 0o755 if executable else 0o644
+            self.assertEqual(injector.FILES[rel.as_posix()], mode, rel)
             if os.name == "posix":
-                executable = rel.suffix in (".sh", ".py") or rel.name in ("autostart", CTL.name)
-                self.assertEqual((self.root / rel).stat().st_mode & 0o777, 0o755 if executable else 0o644)
-        self.assertEqual(self.desktop.password_file.read_bytes(), b"preserve-me\n")
+                self.assertEqual((self.root / rel).stat().st_mode & 0o777, mode)
+        for name in SECRETS:
+            self.assertEqual((self.desktop.etc / name).read_bytes(), b"preserve-me\n")
 
     def test_injector_normalizes_crlf(self):
         self.put("source/test.sh", "#!/bin/sh\r\nexit 0\r\n")
@@ -109,7 +333,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(script.read_bytes(), b"#!/bin/sh\nexit 0\n")
 
     def test_self_tests(self):
-        for path in (CTL, INJECTOR):
+        for path in (CTL, BROWSER, INJECTOR):
             result = subprocess.run([sys.executable, str(path), "--self-test"], capture_output=True,
                                     text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -141,6 +365,24 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(status["waybar"])
         for key in ("password_ready", "rsa_ready", "tls_ready", "wayvnc", "listening"):
             self.assertTrue(status[key], key)
+
+    def test_status_apps_json_and_text(self):
+        installed = {"chromium-browser", "foot", "btop", "pcmanfm"}
+        with patch.object(self.desktop, "live", True), patch.object(self.desktop, "run", return_value=""), \
+                patch.object(shutil, "which", side_effect=lambda name: name in installed):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                ctl.main(["status", "--json"], self.desktop)
+            status = json.loads(out.getvalue())
+            self.assertEqual(status["apps"], {"browser": "chromium-browser", "files": "pcmanfm",
+                                              "editor": None, "monitor": "btop"})
+            self.assertLessEqual({"service", "address", "port", "listening", "auth", "mode",
+                                  "configured_mode", "password_ready", "rsa_ready", "tls_ready",
+                                  "labwc", "wayvnc", "waybar"}, set(status))
+            installed.update(("chromium", "mousepad"))
+            installed.remove("foot")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                ctl.main(["status"], self.desktop)
+            self.assertIn("apps: browser=chromium, files=pcmanfm, editor=mousepad, monitor=-", out.getvalue())
 
     def test_hot_mode_and_restart(self):
         self.put("run/munch-desktop/display", "wayland-3\n")
