@@ -137,6 +137,12 @@ TC 命令重启或接口重建后需重新应用。不要把蜂窝峰值当持�
 - 运行 `journalctl -u munch-modem-daemon -b` 只应看到通用成功/失败与字符数，不应出现号码、正文、完整 Webhook URL 或响应内容。不要在生产启用 `--debug-pdu`。
 - 重试任务仅存在内存中，没有持久队列；重启守护进程可能丢失在途通知。验收使用虚构测试载荷和接收端，不发送真实验证码。
 
+### 3.5 公网 IP、IPv6 入站边界与 5G 数据面假死排查
+
+- **公网可达性**：国内运营商 5G 默认分配 CGNAT 内网 IPv4（`10.0.0.0/8`，无公网 IPv4 入站），同时分配 `2408:`（联通）等运营商全球单播 IPv6。本机 `nftables` `input` 链默认 `drop`，只对 `usb0`、`tailscale0`、`wg*` 放行 `22`/`5900`/`8090`；即使拿到公网 IPv6，5G 公网侧也默认无法连入。异地访问优先连 Wi-Fi 并运行 `sudo munch-install-tailscale.sh` 走 Tailscale，不要把 SSH/VNC 默认端口直接暴露到 `rmnet_data0`。确需临时放行 IPv6 高位端口时，同步配置 DDNS，且运营商可能按前缀下发 RA 导致前缀变化。
+- **能注册 5G / 收短信但 `rmnet_data0` RX=0**：若 NAS 显示 `5G NR`、IMS 承载 `rmnet_ims1` 正常且短信可达，但 `ip -s link show dev rmnet_data0` 的 RX packets 恒为 0、`ping` 网关或公网 DNS 100% 丢包，`munch-modem-daemon` 会按 `DataStallDetector`（持续发包 >=90s 且零回包）每约 2 分钟自动停止并重拨 WDS（日志关键字 `data stall ... redialing WDS`）。若重拨后依然 `0 RX`，优先确认 SIM 卡是否开通数据上网功能、是否欠费/达量封顶或为纯保号收短信卡，而不是反复重启基带。
+- **重拨 IPv6 堆积**：旧版在每次重拨后用 `ip -6 addr replace` 写入新前缀地址，旧地址不会自动清除，会在 `rmnet_data0` 累积数十个全球 IPv6。当前版本在写入新 WDS IPv6 前先执行 `ip -6 addr flush dev <ifname> scope global`，保证接口上只保留当前承载地址；手工排障也可直接执行该 `flush` 后重启 `munch-modem-daemon.service`。
+
 ## 4. Kiosk、DPMS 与无头桌面
 
 ### 4.1 物理屏 Kiosk

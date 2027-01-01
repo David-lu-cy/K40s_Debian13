@@ -145,4 +145,14 @@ Dashboard 同时报告电量 57%、`mode=charging`、`bypass_active=false`、上
 | VNC 端口、认证文件保留、1920x1080@60Hz、`zh_CN.UTF-8`、Chromium/PCManFM/Mousepad/btop 就绪 | 通过实测 |
 | 公开文档隐私防泄漏 | 本报告不含明文密码、Bearer token、OAuth 密钥、SSH 私钥、SIM 隐私号码或短信正文 |
 
+### 6.2 公网 IP 核查、5G 数据面零回包与重拨 IPv6 堆积修复（2027-01-02）
+
+2027-01-02 07:00–07:03（开机约 2 小时 50 分，`load average 0.03`）真机只读巡检及单点热修复结果：
+
+- **公网地址与入站边界**：`rmnet_data0` 分配 CGNAT IPv4（`10.x.x.x/30`）与 `2408:.../64` 全球 IPv6，无公网 IPv4；`nftables` `input` 默认 `drop`，仅 `usb0` 与 `tailscale*`/`wg*` 放行 `22`/`5900`/`8090`，5G 公网入站默认全部拦截。
+- **数据面现状**：NAS 信令注册 `5G NR` 正常，IMS 承载 `rmnet_ims1` 在线，但 `rmnet_data0` 自启动以来 `RX packets = 0`、`TX packets > 10000`，`ping` 公网/运营商 DNS 100% 丢包。`DataStallDetector` 每约 2 分钟触发一次 `data stall ... redialing WDS` 并自动重拨，符合预期保护逻辑；SIM 上网数据功能疑似未开通/受限（未改动 APN 或 SIM 配置）。
+- **发现并修复 IPv6 地址堆积缺陷**：每次断流重拨只执行 `ip -6 addr replace`，导致 `rmnet_data0` 累积了 **90+ 个**失效全球 IPv6 地址。已在 `open_wds_bearer` IPv6 分支写入新地址前先执行 `ip -6 addr flush dev <ifname> scope global`（`kernel` 仓 `munch-modem-daemon.py`），新增单测 `test_ipv6_redial_flushes_stale_global_addrs`（内核单测 **53/53** 通过）。
+- **真机热更新验证**：原子替换 `/usr/local/sbin/munch-modem-daemon.py` 并执行 `--self-test`（PASS），清理旧全球 IPv6 后重启 `munch-modem-daemon.service`；服务恢复 `active`，`rmnet_data0` 全球 IPv6 地址数降至 **1**，`rmnet_ims1` IMS 承载自动重建（`IMSD bearer #0 UP`）且 WMS `RP-SMMA` 正常，全程 USB `172.16.42.1` 与 SSH 未中断，92% 电量下 PMIC 保持 `Not charging` 旁路供电。
+- **架构决策记录**：不安装飞牛 NAS（fnOS）——手机单 UFS 闪存 + USB 2.0 无高速外置盘扩展、无 `/dev/kvm`（EL1 引导）跑虚拟化低效，且裸机刷飞牛会覆盖定制内核与 PMIC 旁路/基带保护；网盘挂载/影音/远程访问由原生 ARM64 Docker 与 Tailscale 承担。
+
 本报告只记录采样时刻的状态。后续升级应重新执行相同的只读巡检，并单独核对 CI 提交、内核 Image、DTB、initramfs 和模块包的构建一致性。

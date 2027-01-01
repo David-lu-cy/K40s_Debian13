@@ -58,6 +58,8 @@ flowchart TB
 
 “补丁已存在”不等于每部设备都完成固件标定。Wi-Fi、音频、DSP、摄像头和 Modem 遇到问题时先检查私有固件，再排查内核。
 
+5G 公网说明：蜂窝网默认只给 CGNAT 内网 IPv4 与运营商公网 IPv6，且本机 `nftables` 默认拦截 5G 入站连接；异地远程访问推荐通过 Wi-Fi 运行 `munch-install-tailscale.sh` 走 Tailscale。若出现「5G/短信正常但数据 `RX=0`」，守护进程会自动重拨并清理旧 IPv6 地址，具体排查见 [运维与排障手册 3.5 节](./docs/OPERATIONS_AND_TROUBLESHOOTING.md#35-公网-ipipv6-入站边界与-5g-数据面假死排查)。
+
 ## 分区与安全红线
 
 | 名称 / 路径 | 用途 | 注意事项 |
