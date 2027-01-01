@@ -519,6 +519,21 @@ class DoctorTests(Sandbox):
         self.assertIn("--dhcp-option=3 --dhcp-option=6", conf.read_text())
         self.assertNotIn("UDC", conf.read_text())
 
+    def test_usb_daemon_snapshot_and_ctl_direct_switch(self):
+        write(self.root, "proc/80/cmdline", "/usr/bin/python3\0/usr/local/sbin/munch-usb-daemon.py\0")
+        write(self.root, "run/munch-usb/status.json", '{"tethering": false, "mode": "routerless"}')
+        self.assertEqual(doctor.gateway_mode(self.root, 80), "direct")
+        write(self.root, "run/munch-usb/status.json", '{"tethering": true, "mode": "tethering"}')
+        self.assertEqual(doctor.gateway_mode(self.root, 80), "shared")
+        ctl = write(self.root, "usr/local/bin/munch-usb-ctl", "#!/usr/bin/python3\n")
+        self.states["munch-usb-gadget"] = "inactive"
+        with mock.patch.object(doctor, "services", return_value=(self.states, self.pid)), \
+                mock.patch.object(subprocess, "run") as run:
+            self.assertIn("direct DHCP", doctor.scene("dorm", self.root)["usb"])
+            run.assert_called_once_with(
+                ["/usr/bin/python3", str(ctl), "tethering", "off"], timeout=30, check=True
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

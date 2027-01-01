@@ -116,9 +116,9 @@ def refresh(root: Path) -> None:
     if ctl.is_file():
         subprocess.run([str(ctl), "tune"], check=True, timeout=30)
     for unit in RELOAD:
-        # DHCP Requires= the gadget. Never pull an inactive gadget into a job.
+        # Never pull an inactive USB DHCP service (and its Wanted gadget) into a job.
         if unit == "munch-usb-dhcp" and systemctl(
-                "is-active", "--quiet", "munch-usb-gadget.service", check=False).returncode:
+                "is-active", "--quiet", "munch-usb-dhcp.service", check=False).returncode:
             continue
         systemctl("try-reload-or-restart", unit + ".service")
 

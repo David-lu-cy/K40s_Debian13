@@ -129,7 +129,17 @@ def power(root: Path) -> dict:
 
 
 def gateway_mode(root: Path, pid: int) -> str:
-    # Inspect the running dnsmasq. Empty options suppress both gateway and DNS.
+    # Inspect the USB daemon snapshot/config first, falling back to legacy dnsmasq argv.
+    status = obj(root / "run/munch-usb/status.json") or obj(root / "var/lib/munch-usb/state.json")
+    if isinstance(status.get("tethering"), bool):
+        return "shared" if status["tethering"] else "direct"
+    conf = read(root / "run/munch-usb/dnsmasq.conf").splitlines()
+    if conf:
+        opts = {line.removeprefix("dhcp-option=").strip() for line in conf if line.startswith("dhcp-option=")}
+        if any(opt.startswith(("3,", "option:router,")) for opt in opts):
+            return "shared"
+        if opts.intersection(("3", "option:router")) and opts.intersection(("6", "option:dns-server")):
+            return "direct"
     argv = read(root / f"proc/{pid}/cmdline").split("\0") if pid > 0 else []
     if not argv or Path(argv[0]).name != "dnsmasq":
         return "unknown"
@@ -284,6 +294,12 @@ def direct_usb(root: Path) -> str:
     mode = gateway_mode(root, pid)
     if mode != "shared":
         return mode
+    ctl = root / "usr/local/bin/munch-usb-ctl"
+    if ctl.is_file():
+        if states.get("munch-usb-dhcp") != "active":
+            return "unknown"
+        subprocess.run(["/usr/bin/python3", str(ctl), "tethering", "off"], timeout=30, check=True)
+        return "direct DHCP requested, renew client lease"
     if not all(states.get(name) == "active" for name in ("munch-usb-gadget", "munch-usb-dhcp")):
         return "unknown"
     # Scoped to this boot. Do not reconfigure the interface or touch global forwarding.
