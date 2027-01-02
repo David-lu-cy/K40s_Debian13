@@ -140,8 +140,43 @@ TC 命令重启或接口重建后需重新应用。不要把蜂窝峰值当持�
 ### 3.5 公网 IP、IPv6 入站边界与 5G 数据面假死排查
 
 - **公网可达性**：国内运营商 5G 默认分配 CGNAT 内网 IPv4（`10.0.0.0/8`，无公网 IPv4 入站），同时分配 `2408:`（联通）等运营商全球单播 IPv6。本机 `nftables` `input` 链默认 `drop`，只对 `usb0`、`tailscale0`、`wg*` 放行 `22`/`5900`/`8090`；即使拿到公网 IPv6，5G 公网侧也默认无法连入。异地访问优先连 Wi-Fi 并运行 `sudo munch-install-tailscale.sh` 走 Tailscale，不要把 SSH/VNC 默认端口直接暴露到 `rmnet_data0`。确需临时放行 IPv6 高位端口时，同步配置 DDNS，且运营商可能按前缀下发 RA 导致前缀变化。
-- **能注册 5G / 收短信但 `rmnet_data0` RX=0**：若 NAS 显示 `5G NR`、IMS 承载 `rmnet_ims1` 正常且短信可达，但 `ip -s link show dev rmnet_data0` 的 RX packets 恒为 0、`ping` 网关或公网 DNS 100% 丢包，`munch-modem-daemon` 会按 `DataStallDetector`（持续发包 >=90s 且零回包）每约 2 分钟自动停止并重拨 WDS（日志关键字 `data stall ... redialing WDS`）。若重拨后依然 `0 RX`，优先确认 SIM 卡是否开通数据上网功能、是否欠费/达量封顶或为纯保号收短信卡，而不是反复重启基带。
-- **重拨 IPv6 堆积**：旧版在每次重拨后用 `ip -6 addr replace` 写入新前缀地址，旧地址不会自动清除，会在 `rmnet_data0` 累积数十个全球 IPv6。当前版本在写入新 WDS IPv6 前先执行 `ip -6 addr flush dev <ifname> scope global`，保证接口上只保留当前承载地址；手工排障也可直接执行该 `flush` 后重启 `munch-modem-daemon.service`。
+- **重拨 IPv6 堆积**　旧版在每次重拨后用 `ip -6 addr replace` 写入新前缀地址，旧地址不会自动清除。当前版本在写入新 WDS IPv6 前先执行 `ip -6 addr flush dev <ifname> scope global`。用 `ip -o -6 addr show dev rmnet_data0 scope global | wc -l` 确认当前承载只有一个全球地址。
+
+#### 5G 已注册且短信正常，数据接口 RX 为零
+
+先查主机与 SDX55M 的帧格式。2027-01-02 真机上，IMS 或 IPv6 抢先建链后，IPv4 拨号工具的 WDA SET 虽然返回成功，实际端点仍禁用 QMAP。此时 `DataStallDetector` 观察到持续发包至少 90 秒却没有回包，约每两分钟重拨 WDS，换地址也无法恢复。详见[验收报告 7.2 节](LIVE_ACCEPTANCE_REPORT.md)。
+
+**只读检查**　用 USB SSH 操作。以下命令使用运行中的 QRTR 节点，默认数据 mux 为 8，PCIe 接口号为 4。仅在本机查看原始输出，分享前隐去地址和用户信息。
+
+```bash
+node=$(sudo /usr/local/sbin/sdx55-qmi lookup 26 | awk 'NR==1 {print $4}')
+sudo qmicli -p -d "qrtr://${node:?WDA unavailable}" --wda-get-data-format=ep-type=pcie,ep-iface-number=4
+sudo qmicli -p -d "qrtr://$node" --wds-get-default-profile-number=3gpp
+sudo qmicli -p -d "qrtr://$node" --wds-get-lte-attach-pdn-list
+ip -s link show dev mhi_hwip0
+ip -s -d link show dev rmnet_data0
+ip -4 rule
+ip -6 rule
+ip -4 route show default
+ip -6 route show default
+journalctl -b -o short-monotonic -u munch-modem-daemon -u munch-modem --grep='WDA |data stall|WDS UP|DPM open port'
+```
+
+WDA 应显示 `raw-ip`，上行、下行聚合协议均为 `qmap`。确认子接口挂在 `mhi_hwip0`，显示 `mux_id 8` 与 `INGRESS_DEAGGREGATION`，双栈路由的 MTU 与承载一致。裸跑 `qmicli --wds-get-current-settings` 可能得到 `OutOfCall`。核实当前承载时，应在同一个 QRTR 客户端上绑定 PCIe 4、当前 mux，选择 IPv4 或 IPv6 后再读状态和设置。新建的未绑定客户端显示 `disconnected` 不能证明数据承载已断开。
+
+**修复与复测**　若双向协议为 `disabled`，一起更新 `munch-modem-daemon.py` 和 `munch-modem-daemon.service`。从 USB 管理通道执行 `sudo systemctl daemon-reload`，再执行一次 `sudo systemctl restart munch-modem.service`。这会短暂中断数据和 IMS。`PartOf` 让两个服务一起重建，`ExecStartPre` 在 IMS、IPv6 和 IPv4 建链前运行 `--prepare-qmap`。已就绪时只读，未就绪时最多设置三次，每次回读确认。超时或不匹配会记录警告并继续启动，以保留短信服务。检查日志中是否出现 `WDA PCIe 4: raw-ip UL/DL QMAP verified`，再验证收包。
+
+```bash
+cat /sys/class/net/rmnet_data0/statistics/rx_packets
+for family in 4 6; do
+  ping -"$family" -n -I rmnet_data0 -c 3 -W 2 dns.alidns.com
+  curl -q -"$family" --noproxy '*' --interface 'if!rmnet_data0' --connect-timeout 5 --max-time 8 \
+    -sS -o /dev/null -w 'HTTP %{http_code}\n' 'https://dns.alidns.com/resolve?name=example.com&type=A'
+done
+cat /sys/class/net/rmnet_data0/statistics/rx_packets
+```
+
+若域名解析失败，用已知的公网 IP 和 `resolvectl status rmnet_data0` 列出的运营商 DNS 地址分别 ping，HTTPS 可用 `curl --resolve` 固定目标地址并保留证书校验。若 QMAP、绑定后的 WDS、路由、源地址都正常，仍无下行，再向运营商核对数据业务、欠费或流量封顶、保号卡限制及指定 APN。不要反复重启基带或试改 SIM 配置。
 
 ## 4. Kiosk、DPMS 与无头桌面
 

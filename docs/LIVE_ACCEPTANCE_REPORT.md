@@ -145,14 +145,29 @@ Dashboard 同时报告电量 57%、`mode=charging`、`bypass_active=false`、上
 | VNC 端口、认证文件保留、1920x1080@60Hz、`zh_CN.UTF-8`、Chromium/PCManFM/Mousepad/btop 就绪 | 通过实测 |
 | 公开文档隐私防泄漏 | 本报告不含明文密码、Bearer token、OAuth 密钥、SSH 私钥、SIM 隐私号码或短信正文 |
 
-### 6.2 公网 IP 核查、5G 数据面零回包与重拨 IPv6 堆积修复（2027-01-02）
+### 7.1 公网 IP 核查、5G 数据面零回包与重拨 IPv6 堆积修复（2027-01-02）
 
 2027-01-02 07:00–07:03（开机约 2 小时 50 分，`load average 0.03`）真机只读巡检及单点热修复结果：
 
 - **公网地址与入站边界**：`rmnet_data0` 分配 CGNAT IPv4（`10.x.x.x/30`）与 `2408:.../64` 全球 IPv6，无公网 IPv4；`nftables` `input` 默认 `drop`，仅 `usb0` 与 `tailscale*`/`wg*` 放行 `22`/`5900`/`8090`，5G 公网入站默认全部拦截。
-- **数据面现状**：NAS 信令注册 `5G NR` 正常，IMS 承载 `rmnet_ims1` 在线，但 `rmnet_data0` 自启动以来 `RX packets = 0`、`TX packets > 10000`，`ping` 公网/运营商 DNS 100% 丢包。`DataStallDetector` 每约 2 分钟触发一次 `data stall ... redialing WDS` 并自动重拨，符合预期保护逻辑；SIM 上网数据功能疑似未开通/受限（未改动 APN 或 SIM 配置）。
+- **首次采样**时 NAS 注册 `5G NR`，IMS 承载 `rmnet_ims1` 在线，但 `rmnet_data0` 自启动以来 `RX packets = 0`、`TX packets > 10000`，公网和运营商 DNS 的 ping 全部丢包。`DataStallDetector` 每约 2 分钟触发一次 `data stall ... redialing WDS`。后续定位和恢复结果见 7.2。
 - **发现并修复 IPv6 地址堆积缺陷**：每次断流重拨只执行 `ip -6 addr replace`，导致 `rmnet_data0` 累积了 **90+ 个**失效全球 IPv6 地址。已在 `open_wds_bearer` IPv6 分支写入新地址前先执行 `ip -6 addr flush dev <ifname> scope global`（`kernel` 仓 `munch-modem-daemon.py`），新增单测 `test_ipv6_redial_flushes_stale_global_addrs`（内核单测 **53/53** 通过）。
 - **真机热更新验证**：原子替换 `/usr/local/sbin/munch-modem-daemon.py` 并执行 `--self-test`（PASS），清理旧全球 IPv6 后重启 `munch-modem-daemon.service`；服务恢复 `active`，`rmnet_data0` 全球 IPv6 地址数降至 **1**，`rmnet_ims1` IMS 承载自动重建（`IMSD bearer #0 UP`）且 WMS `RP-SMMA` 正常，全程 USB `172.16.42.1` 与 SSH 未中断，92% 电量下 PMIC 保持 `Not charging` 旁路供电。
 - **架构决策记录**：不安装飞牛 NAS（fnOS）——手机单 UFS 闪存 + USB 2.0 无高速外置盘扩展、无 `/dev/kvm`（EL1 引导）跑虚拟化低效，且裸机刷飞牛会覆盖定制内核与 PMIC 旁路/基带保护；网盘挂载/影音/远程访问由原生 ARM64 Docker 与 Tailscale 承担。
+
+### 7.2 5G 双栈零回包根因及修复复测（2027-01-02）
+
+**结论**　首个 WDS 承载建立时，PCIe 端点 4 尚未启用 QMAP。主机按 mux 8 收发，基带仍使用无 QMAP 头的 raw IP。在同一张 SIM、同一 APN、相同路由策略与 MTU 下，提前协商双向 QMAP 恢复了公网访问。
+
+| 检查 | 故障时 | 修复后 |
+| --- | --- | --- |
+| 控制面 | `status.json` 显示已注册 5G NR。绑定 PCIe 4、mux 8 查询，两族 WDS 均已连接，APN `3GNET`、3GPP profile 1、MTU 1400 | 参数不变，IMS mux 11 和 WMS RP-SMMA 恢复 |
+| 本地路径 | 两族默认路由均指向 `rmnet_data0`，metric 400。CAKE 无丢包，父接口 RX 已达 119，四个 RMNET 子接口 RX 均为 0 | 父接口收到带 mux 8 的 QMAP 帧，探测期间 `rmnet_data0` RX 从 625 增至 747，全球 IPv6 地址仅 1 个 |
+| 帧格式 | WDA 上下行均为 `disabled`。父接口发出的帧有 QMAP 头，重拨时收到的 IPv6 帧直接以 IP 头开头 | WDA 回读 `raw-ip` 且 UL/DL 均为 `qmap`，下行最多 32 包、31744 字节 |
+| 指定接口探测 | 公网 IPv4、IPv6 和运营商 IPv4 DNS 各 0/3，跳过本地 DNS 解析的双栈 HTTPS 均连接超时 | 同三组 ping 各 5/5，双栈 HTTPS 查询均为 HTTP 200。恢复域名解析后再测两族各 3/3、HTTP 200 |
+
+在线时发出 WDA SET 即使返回成功，GET 仍显示双向 `disabled`。停止两个承载服务后，以相同参数协商再启动，RX 首次从 0 增至 57。随后部署 [内核仓修复 `7724ced`](https://github.com/David-lu-cy/k40s-mainline-linux/commit/7724cedd33a80b5fd3cdcdff4ab4983579ccb7d7)，在无承载时将运行时格式还原为 `disabled` 复测。服务自行恢复双向 QMAP，单调时钟日志显示 `QMAP verified` 早于 IPv6、IMS 和 IPv4 建链。
+
+服务重建后观察超过 150 秒，未再出现 `data stall`，RX 增至 32299，接收错误和丢弃均为 0。内核仓 57 项单测通过，含 4 项 WDA 回归测试。真机 `--self-test` 与 `systemd-analyze verify` 通过。此次仅验证服务级启动，未重启整机或基带，未改 SIM、EFS、APN 或断流重拨策略。操作步骤见[运维手册 3.5 节](OPERATIONS_AND_TROUBLESHOOTING.md)。
 
 本报告只记录采样时刻的状态。后续升级应重新执行相同的只读巡检，并单独核对 CI 提交、内核 Image、DTB、initramfs 和模块包的构建一致性。
