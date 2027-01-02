@@ -173,6 +173,9 @@ class TailscaleTests(unittest.TestCase):
         code = TAIL.read_text(encoding="utf-8")
         self.assertIn("https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg", code)
         self.assertIn("--show-keys", code)
+        self.assertIn("timeout 120s apt-get", code)
+        self.assertIn("--connect-timeout 10 --max-time 30", code)
+        self.assertIn("tailscale up --timeout=20s", code)
         self.assertNotRegex(code, r"curl.*\|\s*(?:ba)?sh|flush ruleset")
         self.assertIn('oifname "usb0" ip daddr 172.16.42.0/24 accept', code)
         self.assertIn("rx-udp-gro-forwarding on", code)
@@ -379,6 +382,88 @@ class BackupTests(Sandbox):
         self.assertEqual(set(self.root.iterdir()), {self.target, self.path})
 
 
+class UserBackupTests(Sandbox):
+    def args(self, *extra):
+        return deploy.parse_args(["backup-user", "--out", str(self.target), *extra])
+
+    @staticmethod
+    def clock():
+        return mock.patch.object(deploy, "datetime")
+
+    def test_command_exclusions_volumes_and_checksums(self):
+        commands = []
+
+        def remote(args, *command, stdout=None, **kwargs):
+            commands.append(command)
+            if command == ("/usr/bin/docker", "volume", "ls", "-q"):
+                return subprocess.CompletedProcess(command, 0, stdout=b"alpha\nbeta-2\n")
+            if any("var/lib/docker/volumes/" in path for path in command):
+                files = {f"var/lib/docker/volumes/{name}/_data/data": b"volume"
+                         for name in ("alpha", "beta-2")}
+            else:
+                files = {"var/lib/munch-dashboard/queue.json": b"queue",
+                         "var/lib/munch-modem/inbox.json": b"inbox",
+                         "home/linux/notes": b"notes", "etc/nftables.conf": b"rules"}
+            stdout.write(archive(files, "w:gz"))
+            return subprocess.CompletedProcess(command, 0)
+
+        args = self.args("--ssh-key", "private key")
+        with mock.patch.object(deploy, "remote", side_effect=remote), self.clock() as now:
+            now.now.return_value.strftime.return_value = "20270102-030405"
+            out = deploy.backup_user(args)
+        self.assertEqual(out, self.target / "20270102-030405")
+        self.assertEqual(json.loads((out / "docker-volumes.json").read_text()),
+                         {"volumes": ["alpha", "beta-2"]})
+        for line in (out / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split("  ", 1)
+            self.assertEqual(digest, deploy.file_sha256(out / name))
+        self.assertIn("崩溃一致性", (out / "RESTORE.md").read_text(encoding="utf-8"))
+        tars = [command for command in commands if command[0] == "/usr/bin/tar"]
+        self.assertEqual(tuple(tars[0][-len(deploy.USER_PATHS):]), deploy.USER_PATHS)
+        self.assertEqual({arg.removeprefix("--exclude=") for arg in tars[0]
+                          if arg.startswith("--exclude=")}, set(deploy.USER_EXCLUDES))
+        self.assertIn("var/lib/docker/volumes/alpha/_data", tars[1])
+        self.assertIn("var/lib/docker/volumes/beta-2/_data", tars[1])
+        self.assertFalse(any("systemctl" in command for command in commands))
+
+    def test_exclude_volumes_and_reject_repository(self):
+        def remote(args, *command, stdout=None, **kwargs):
+            stdout.write(archive({"etc/config": b"ok"}, "w:gz"))
+            return subprocess.CompletedProcess(command, 0)
+
+        with mock.patch.object(deploy, "remote", side_effect=remote) as run, self.clock():
+            out = deploy.backup_user(self.args("--exclude-docker-volumes"))
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse((out / "docker-volumes.json").exists())
+        with mock.patch.object(deploy, "remote") as run:
+            with self.assertRaises(ValueError):
+                deploy.backup_user(self.args(), self.root)
+            run.assert_not_called()
+
+    def test_bad_volume_name_and_remote_failure_leave_no_valid_manifest(self):
+        with mock.patch.object(deploy, "remote",
+                               return_value=subprocess.CompletedProcess([], 0, stdout=b"bad/name\n")), self.clock():
+            with self.assertRaises(ValueError):
+                deploy.backup_user(self.args())
+        with mock.patch.object(deploy, "remote",
+                               side_effect=subprocess.CalledProcessError(1, "ssh")), self.clock():
+            with self.assertRaises(subprocess.CalledProcessError):
+                deploy.backup_user(self.args("--exclude-docker-volumes"))
+        for out in self.target.iterdir():
+            self.assertFalse((out / "SHA256SUMS").exists())
+            self.assertFalse((out / "user-data.tar.gz").exists())
+
+    def test_user_archive_validation(self):
+        path = self.root / "user.tar.gz"
+        path.write_bytes(archive({"etc/config": b"ok", "home/linux/link": None}, "w:gz"))
+        self.assertEqual(deploy.verify_user_archive(path), ["etc/config", "home/linux/link"])
+        for data in (archive({"../bad": b"x"}, "w:gz"), archive({"/etc/bad": b"x"}, "w:gz"),
+                     archive({}, "w:gz"), b"not gzip"):
+            path.write_bytes(data)
+            with self.assertRaises((OSError, EOFError, ValueError, tarfile.TarError)):
+                deploy.verify_user_archive(path)
+
+
 class DoctorTests(Sandbox):
     def setUp(self):
         super().setUp()
@@ -412,7 +497,8 @@ class DoctorTests(Sandbox):
     def probe(*cmd):
         return {"findmnt": "/dev/sda1", "tc": "qdisc fq 1: root",
                 "nft": "tcp flags syn tcp option maxseg size set rt mtu",
-                "ip": "rmnet_data0 inet 10.0.0.2", "tune2fs": "Filesystem features: fast_commit"}.get(cmd[0], "")
+                "ip": "rmnet_data0 inet 10.0.0.2", "tune2fs": "Filesystem features: fast_commit",
+                "tailscale": '{"BackendState":"Running","Self":{"Online":true}}'}.get(cmd[0], "")
 
     def check(self, free=20):
         with mock.patch.object(doctor, "services", return_value=(self.states, self.pid)), \
@@ -431,7 +517,20 @@ class DoctorTests(Sandbox):
         self.assertEqual(system["hottest_c"], 44)
         self.assertTrue(report["checks"]["mobile"]["metrics"]["sa"])
         self.assertEqual(report["checks"]["storage"]["metrics"]["zram_ratio"], 4)
+        self.assertEqual(report["checks"]["services"]["metrics"]["tailscale"]["backend"], "Running")
         self.assertNotIn("cmdline", json.dumps(report))
+
+    def test_tailscale_login_and_optional_install(self):
+        self.assertEqual(doctor.tailscale_status("not-found")["backend"], "not-installed")
+        with mock.patch.object(doctor, "probe", return_value='{"BackendState":"NeedsLogin"}'):
+            self.assertEqual(doctor.tailscale_status("active")["backend"], "NeedsLogin")
+        with mock.patch.object(doctor, "tailscale_status",
+                               return_value={"service": "active", "backend": "NeedsLogin", "online": None}):
+            self.states["tailscaled"] = "active"
+            services = self.check()["checks"]["services"]
+            self.assertFalse(services["ok"])
+            self.assertEqual(services["metrics"]["tailscale"]["backend"], "NeedsLogin")
+            self.assertIn("tailscale up", services["advice"][-1])
 
     def test_nr_alone_does_not_prove_sa(self):
         for rat, expected in (("5G NR", None), ("5G NSA", False)):

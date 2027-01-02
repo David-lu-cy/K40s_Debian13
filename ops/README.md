@@ -4,7 +4,7 @@
 
 | 入口 | 用途 |
 | --- | --- |
-| [munch_deploy.py](scripts/munch_deploy.py) | 从宿主机采集状态、备份设备固件、发布前端与服务 |
+| [munch_deploy.py](scripts/munch_deploy.py) | 从宿主机采集状态、备份设备固件与用户数据、发布前端与服务 |
 | [inject_ops.py](scripts/inject_ops.py) | 将运维工具与单元写进离线 rootfs overlay |
 | [munch-health-doctor](overlay/usr/local/bin/munch-health-doctor) | 在设备上检查、有限自愈、切换充电和能效场景 |
 | [munch-install-tailscale.sh](overlay/usr/local/sbin/munch-install-tailscale.sh) | 安装 Tailscale，按需把 USB 子网发布到个人网络 |
@@ -14,12 +14,14 @@
 
 以下宿主机命令从总仓根目录执行。`--self-test` 完全离线。其余 `munch_deploy.py` 子命令会连接指定设备。先通过可信渠道确认设备 SSH 主机指纹并配置公钥登录和 known_hosts。默认连接 `linux@172.16.42.1`，要求 `sudo -n` 可用，不提示输入密码，不自动接受未知主机密钥。所有设备子命令都接受 `--host [用户@]地址` 和 `--ssh-key 文件`，也可以用已登记的 Tailscale 名称。
 
-### 1. 检查设备与备份固件
+### 1. 检查设备、备份固件与用户数据
 
 ```bash
 python ops/scripts/munch_deploy.py status
 python ops/scripts/munch_deploy.py status --host 172.16.42.1 --ssh-key ~/.ssh/id_ed25519 --json
 python ops/scripts/munch_deploy.py backup-firmware --out "G:\K40S-Firmware-Backup\munch-device-firmware-backup.tar.gz"
+python ops/scripts/munch_deploy.py backup-user
+python ops/scripts/munch_deploy.py backup-user --exclude-docker-volumes
 ```
 
 `status` 通过标准输入发送只读探针，首次安装前也能用。输出包含运行内核、内核命令行给出的 A/B 槽、boot 与 modem 双槽分区存在性、根分区与 EFI 挂载源、内存、最高热区温度以及六项健康检查。内核未披露当前槽时返回 `unknown`。服务矩阵区分 active、failed、inactive、not-found 和 unknown。不会抓取短信、控制台令牌或进程的完整命令行到报告。
@@ -29,7 +31,9 @@ Windows 备份默认使用上例路径，其他系统默认写入 `~/K40S-Firmwa
 - `/usr/lib/firmware/qcom/sm8250/xiaomi/munch`
 - `/usr/lib/firmware/ath11k`
 
-设备端 GNU tar 跟随固件目录里的链接，打包实际文件。宿主机写同目录临时文件，校验 gzip CRC、tar 结束块、成员类型与路径，并要求两个目录各含非空文件。验证成功后替换目标并打印 SHA256，失败保留原备份。建议每次用带日期的不同文件名，另存校验值。备份包含设备专有固件，请私有保存。它不包含 Android 原始分区、EFS、用户数据、密钥或 Docker 卷。刷写前另行备份这些数据，参阅[总仓运维手册](../docs/OPERATIONS_AND_TROUBLESHOOTING.md)。
+设备端 GNU tar 跟随固件目录里的链接，打包实际文件。宿主机写同目录临时文件，校验 gzip CRC、tar 结束块、成员类型与路径，并要求两个目录各含非空文件。验证成功后替换目标并打印 SHA256，失败保留原备份。建议每次用带日期的不同文件名，另存校验值。备份包含设备专有固件，请私有保存。它不包含 Android 原始分区、EFS、用户数据、密钥或 Docker 卷。
+
+`backup-user` 默认在仓库外写入 `G:\K40S-Backups\<时间戳>\`（非 Windows 为 `~/K40S-Backups/<时间戳>/`），打包 `/var/lib/munch-dashboard`、`/var/lib/munch-modem/inbox.json`、`/home/linux` 与 `/etc`（排除缓存、journal 与 `/var/lib/docker` 主目录），默认一并枚举并归档 Docker 命名卷 `_data`，输出 `user-data.tar.gz`、按需 `docker-volumes.json` 与 `docker-volumes.tar.gz`、`RESTORE.md` 及 `SHA256SUMS`。参阅[总仓运维手册](../docs/OPERATIONS_AND_TROUBLESHOOTING.md)。
 
 ### 2. 选择更新范围
 
@@ -87,7 +91,7 @@ sudo journalctl -u munch-health-doctor.service -n 40
 | mobile | 核对基带注册、5G SA、rmnet_data0 全局地址、MTU 1400 与在线 nftables TCP MSS 钳制。仅有 `5G NR` 时 SA 为 null，提示进一步核对。 |
 | storage | UFS 根分区至少留 10% 空间，核对 ext4 fast_commit、ZRAM 启用状态及原始字节/压缩字节。空闲时压缩比为空。 |
 | display | 确认物理屏 Kiosk、Dashboard 8090、无头桌面 5900 的服务和本机 TCP 监听。未做实际 VNC 登录。 |
-| services | 展示 systemd 核心矩阵与失败项，检查 SSH、nftables、充电守护和控制助手是否活动。 |
+| services | 展示 systemd 核心矩阵与失败项，检查 SSH、nftables、充电守护和控制助手是否活动，并在 `tailscaled` 已启动时校验 Tailscale 登录接入状态（`Running` / `NeedsLogin`）。 |
 
 定时器开机约 3 分钟后开始，每 15 分钟只读巡检。`heal` 只对状态为 failed 的 `munch-charge-guard`、`munch-control-helper`、`munch-dashboard`、`munch-kiosk`、`munch-desktop` 执行 start。不会启动主动关闭的服务，也不操作 SSH、USB、基带、Docker 引擎或防火墙。
 
